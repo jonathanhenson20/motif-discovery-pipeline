@@ -1,0 +1,8 @@
+results/
+snippets/
+__pycache__/
+*.pyc
+slurm_*.out
+slurm_*.err
+midi_check/
+runs/

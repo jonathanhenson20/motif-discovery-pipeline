@@ -1,0 +1,31 @@
+# data / artifacts
+*.ckpt
+*.pt
+*.pth
+*.npy
+*.memmap
+*.mxl
+*.mid
+*.midi
+data/
+runs/
+logs/
+results/
+snippets/
+paper_figures/
+analysis_out/
+.mxl_cache/
+
+# slurm
+slurm-*.out
+slurm-*.err
+slurm_*.out
+slurm_*.err
+*.log
+
+# python
+__pycache__/
+*.pyc
+*.bak
+*.bak2
+.ipynb_checkpoints/
