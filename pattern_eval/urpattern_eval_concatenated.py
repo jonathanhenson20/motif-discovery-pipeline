@@ -27,8 +27,9 @@ measures sequentially per part -- note-level fields (midi_idx, pitch, dur,
 part, within-measure start) never change, meaning ground-truth annotation
 lookups (keyed on midi_idx) keep working with zero modification.
 """
+import os
 import sys
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import copy
 import numpy as np
 import torch
@@ -46,6 +47,7 @@ from urpattern_eval import (
     window_span, _snippet_for_span, evaluate, bootstrap_similarity_se,
     print_retrieval_metrics, compare_clustering_methods, threshold_sweep,
     embedding_retrieval_metrics,
+    plot_pattern_timeline, true_motif_runs,
 )
 
 # denominator of the piece's real notated meter, for pieces where a "beat"
@@ -182,9 +184,13 @@ def full_report_header(piece_name, tag_prefix, min_fraction, raw_embeddings, rep
 def build_graph(piece_dict, enable_temporal=True, max_dt=None, k_voice=None,
                 horizontal_window_measures=4, vertical_window=24,
                 enable_horizontal=None, enable_vertical=True,
-                horizontal_bidirectional=True, vertical_bidirectional=True):
-    """Whole-piece / snippet graph, matching the 4bar-2beat-rhythm-pitch-top20
-    checkpoint's own edge scheme.
+                horizontal_bidirectional=True, vertical_bidirectional=True,
+                q_pos=12, q_dur=12, pos_max=6 * 12, dur_max=6 * 12,
+                horizontal_window=None, clip_dbar=4, clip_dpos=8,
+                build_edges_with_masked_pos=True,
+                mask_edge_features_for_masked_pos=True,
+                mask_musgconv_edge_features=True, horizontal_window_beats=None):
+    """Whole-piece / snippet graph.
 
     RAModel's ismir2026 MidiGraphDataset replaced the old chain/temporal/k_voice
     scheme with an explicit horizontal (same-part) vs vertical (cross-part)
@@ -194,8 +200,11 @@ def build_graph(piece_dict, enable_temporal=True, max_dt=None, k_voice=None,
     `max_dt` -- which MidiGraphDataset still honours as a raw bin count -- is
     used only when `horizontal_window_measures` is explicitly set to None.
 
-    Defaults reproduce the checkpoint's config: horizontal_window_measures=4
-    (4 bars) and vertical_window=24 bins (2 beats at q_pos=12).
+    Callers that evaluate a checkpoint should pass the graph fields from that
+    checkpoint's cfg rather than relying on this compatibility wrapper's legacy
+    defaults.
+    ``horizontal_window_beats`` overrides horizontal bin/measure windows with
+    absolute onset distance in the supplied piece timeline (quarter-note beats).
     """
     piece = Piece.from_dict(ensure_parts(piece_dict))
 
@@ -209,20 +218,67 @@ def build_graph(piece_dict, enable_temporal=True, max_dt=None, k_voice=None,
     ds.pieces = [piece]
     if enable_horizontal is None:
         enable_horizontal = enable_temporal
-    kw = dict(vertical_window=vertical_window,
+    kw = dict(q_pos=q_pos,
+              q_dur=q_dur,
+              pos_max=pos_max,
+              dur_max=dur_max,
+              vertical_window=vertical_window,
               enable_horizontal=enable_horizontal,
               enable_vertical=enable_vertical,
               horizontal_bidirectional=horizontal_bidirectional,
-              vertical_bidirectional=vertical_bidirectional)
+              vertical_bidirectional=vertical_bidirectional,
+              clip_dbar=clip_dbar,
+              clip_dpos=clip_dpos,
+              build_edges_with_masked_pos=build_edges_with_masked_pos,
+              mask_edge_features_for_masked_pos=mask_edge_features_for_masked_pos,
+              mask_musgconv_edge_features=mask_musgconv_edge_features)
     if horizontal_window_measures is not None:
         kw["horizontal_window_measures"] = horizontal_window_measures
+    elif horizontal_window is not None:
+        kw["horizontal_window"] = horizontal_window
     elif max_dt is not None:
         kw["max_dt"] = max_dt
     graph_ds = MidiGraphDataset(base_dataset=ds, p_mask_pitch=0.0, p_mask_dur=0.0,
                                  p_mask_pos=0.0, **kw)
     if len(graph_ds) == 0:
         return None
-    return graph_ds[0]
+    data = graph_ds[0]
+    if horizontal_window_beats is not None:
+        import math
+        from ramodel.datasets.midi_graph import build_musgconv_vectors
+        if not math.isfinite(horizontal_window_beats) or horizontal_window_beats <= 0:
+            raise ValueError("horizontal_window_beats must be finite and positive")
+        onsets = {n["midi_idx"]: float(m["start"]) + float(n["start"])
+                  for m in piece_dict["measures"] for n in m["notes"]}
+        times = [onsets[idx] for idx in data.midi_idx.tolist()]
+        # The model uses padded bar coordinates. Cover all real-time neighbors
+        # in those coordinates first, then filter before the learned selector.
+        ordered = sorted(range(len(times)), key=lambda i: times[i])
+        bound = 0
+        for a, src in enumerate(ordered):
+            for dst in ordered[a + 1:]:
+                if times[dst] - times[src] > horizontal_window_beats + 1e-8:
+                    break
+                if data.part[src] == data.part[dst]:
+                    bound = max(bound, abs(int(data.onset[src]) - int(data.onset[dst])))
+        kw.pop("horizontal_window_measures", None)
+        kw.pop("max_dt", None)
+        kw["horizontal_window"] = bound
+        graph_ds = MidiGraphDataset(base_dataset=ds, p_mask_pitch=0.0, p_mask_dur=0.0,
+                                   p_mask_pos=0.0, **kw)
+        data = graph_ds[0]
+        times = torch.tensor([onsets[idx] for idx in data.midi_idx.tolist()], dtype=torch.float64)
+        src, dst = data.edge_index
+        keep = (data.edge_kind != 0) | ((times[src] - times[dst]).abs() <= horizontal_window_beats + 1e-8)
+        for key in ("dbar", "dpos", "dpitch", "same_part", "edge_kind", "edge_mask_pos", "edge_attr"):
+            data[key] = data[key][keep]
+        data.edge_index = data.edge_index[:, keep]
+        data.note_vec, data.edge_attr = build_musgconv_vectors(
+            data.edge_index, onset=data.onset, dur=data.tgt_dur, pitch=data.tgt_pitch,
+            mask_pos=data.mask_pos, mask_dur=data.mask_dur, mask_pitch=data.mask_pitch,
+            mask_edge_features=mask_musgconv_edge_features,
+        )
+    return data
 
 
 def score(true_labels, cluster_labels, tag, show_per_motif=False):
@@ -276,7 +332,8 @@ def write_retrieval_report(report_path, tags, orig_parts, orig_times, true_label
     print(f"  retrieval report written -> {report_path}")
 
 
-def _note_level_core(model, piece_dict, note_to_motif, enable_temporal, max_dt, k_voice=6):
+def _note_level_core(model, piece_dict, note_to_motif, enable_temporal, max_dt, k_voice=6,
+                     cluster_method="agglomerative", semi_markov_config=None):
     """Clusters ALL notes (not just single-labeled ones) -- matching
     run_window_level's convention of embedding/clustering the full timeline
     and scoring only the labeled subset afterward, instead of restricting
@@ -295,24 +352,47 @@ def _note_level_core(model, piece_dict, note_to_motif, enable_temporal, max_dt, 
     h_norm = h_c / norms
     sim = h_norm @ h_norm.T
 
-    threshold = auto_threshold(sim)
-    cluster_labels_all = cluster_windows(sim, threshold)
+    display_labels_all = None
+    if cluster_method == "semi-markov":
+        from semi_markov_motif import semi_markov_cluster
+        sm = semi_markov_cluster(h, semi_markov_config)
+        cluster_labels_all = sm.score_labels
+        display_labels_all = sm.note_labels
+        n_assigned = sum(1 for x in display_labels_all if x is not None)
+        n_segments = sum(1 for _, _, label, _ in sm.segments if label is not None)
+        print(f"  semi-markov: {len(sm.centroids)} motif states, "
+              f"{n_segments} assigned snippets, {n_assigned}/{len(display_labels_all)} notes assigned")
+    elif cluster_method == "seeded-dp":
+        from seeded_dp_motif import seeded_dp_cluster
+        sm = seeded_dp_cluster(h, semi_markov_config)
+        cluster_labels_all = sm.score_labels
+        display_labels_all = sm.note_labels
+        n_assigned = sum(1 for x in display_labels_all if x is not None)
+        n_segments = sum(1 for _, _, label, _ in sm.segments if label is not None)
+        print(f"  seeded-dp: {len(sm.states)} motif states, "
+              f"{n_segments} assigned snippets, {n_assigned}/{len(display_labels_all)} notes assigned")
+    else:
+        threshold = auto_threshold(sim)
+        cluster_labels_all = cluster_windows(sim, threshold)
+        display_labels_all = list(cluster_labels_all)
 
     row_labels = [set(note_to_motif.get(idx, [])) for idx in midi_idx_list]
     single_label_rows = [i for i, s in enumerate(row_labels) if len(s) == 1]
     true_labels = [next(iter(row_labels[i])) for i in single_label_rows]
     cluster_labels = [cluster_labels_all[i] for i in single_label_rows]
-    return true_labels, cluster_labels, midi_idx_list, h, cluster_labels_all, row_labels, sim
+    return true_labels, cluster_labels, midi_idx_list, h, cluster_labels_all, row_labels, sim, display_labels_all
 
 
 def run_note_level(model, piece_name, enable_temporal=True, max_dt=16, k_voice=6, tag=None,
                     show_per_motif=False, report_path=None, retrieval_report_path=None,
-                    ckpt_label="v19+attnpool"):
+                    pattern_map_path=None, ckpt_label="v19+attnpool",
+                    cluster_method="agglomerative", semi_markov_config=None):
     piece_dict = load_piece(piece_name)
     note_to_motif = load_annotations(piece_name)
     concat_dict, provenance, note_provenance, voice_shift = concatenate_parts(piece_dict)
-    true_labels, cluster_labels, midi_idx_list, h, cluster_labels_all, row_labels, sim = _note_level_core(
-        model, concat_dict, note_to_motif, enable_temporal, max_dt, k_voice)
+    true_labels, cluster_labels, midi_idx_list, h, cluster_labels_all, row_labels, sim, display_labels_all = _note_level_core(
+        model, concat_dict, note_to_motif, enable_temporal, max_dt, k_voice,
+        cluster_method=cluster_method, semi_markov_config=semi_markov_config)
     label = tag or f"concatenated, note-level, enable_temporal={enable_temporal}, max_dt={max_dt}, k_voice={k_voice}"
     ari, pw, macro, topk = score(true_labels, cluster_labels, label, show_per_motif=show_per_motif)
     # single-label-or-none per note (matching the window-level report's "-"
@@ -337,7 +417,7 @@ def run_note_level(model, piece_name, enable_temporal=True, max_dt=16, k_voice=6
 
     if report_path is not None:
         header = full_report_header(piece_name, "1note", 1.0, h, rep_parts, true_labels_all,
-                                     cluster_labels_all, ckpt_label=ckpt_label)
+                                      cluster_labels_all, ckpt_label=ckpt_label)
         with open(report_path, "w") as f:
             f.write(header)
             f.write("  Window  OrigPart  OrigTime  TrueMotif  Cluster\n")
@@ -345,13 +425,37 @@ def run_note_level(model, piece_name, enable_temporal=True, max_dt=16, k_voice=6
                 part_str = "-" if rep_parts[i] == -1 else str(rep_parts[i])
                 otime_str = "-" if rep_times[i] is None else f"{rep_times[i]:.2f}"
                 tl_str = "-" if true_labels_all[i] is None else str(true_labels_all[i])
-                f.write(f"    {tags[i]:>8s}  {part_str:>8s}  {otime_str:>8s}  {tl_str:>9s}  {cluster_labels_all[i]}\n")
+                cl_str = "-" if display_labels_all[i] is None else str(display_labels_all[i])
+                f.write(f"    {tags[i]:>8s}  {part_str:>8s}  {otime_str:>8s}  {tl_str:>9s}  {cl_str}\n")
         print(f"  note-level report written -> {report_path}")
 
     if retrieval_report_path is not None:
         orig_parts_for_retrieval = [None if p == -1 else p for p in rep_parts]
         write_retrieval_report(retrieval_report_path, tags, orig_parts_for_retrieval, rep_times,
                                 true_labels_all, retrieval_result)
+
+    if pattern_map_path is not None:
+        note_spans = {}
+        for m in concat_dict["measures"]:
+            m_start = float(m["start"])
+            for n in m["notes"]:
+                start = m_start + float(n["start"])
+                end = start + max(float(n.get("dur", 0.0)), 0.05)
+                note_spans[n["midi_idx"]] = (start, end)
+        window_spans = [note_spans[idx] for idx in midi_idx_list if idx in note_spans]
+        keep = [i for i, idx in enumerate(midi_idx_list) if idx in note_spans]
+        plot_pattern_timeline(
+            window_spans,
+            [true_labels_all[i] for i in keep],
+            [display_labels_all[i] for i in keep],
+            concat_dict,
+            piece_name,
+            "1note",
+            tag or "note-level",
+            pattern_map_path,
+            true_runs=true_motif_runs(concat_dict, note_to_motif),
+        )
+        print(f"  note-level pattern map written -> {pattern_map_path}")
 
     return {"ari": ari, "pairwise_f1": pw["f1"], "retrieval": retrieval_result}
 

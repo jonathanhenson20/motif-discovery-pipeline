@@ -46,7 +46,7 @@ from sklearn.metrics import adjusted_rand_score, silhouette_score
 
 import torch
 
-sys.path.insert(0, os.path.expanduser("~/RAModel"))
+# sys.path.insert(0, os.path.expanduser("~/RAModel"))
 from ramodel.datasets.midi import MidiDataset, Piece
 from ramodel.datasets.midi_graph import MidiGraphDataset
 from hydra.utils import instantiate
@@ -54,7 +54,10 @@ from omegaconf import OmegaConf
 from torch_geometric.data import Batch
 
 
-URPATTERN_BASE = "/scratch/jhenson3/datasets/URPattern-Dataset/Annotated"
+URPATTERN_BASE = os.environ.get(
+    "URPATTERN_BASE",
+    "/work/nvme/bfje/datasets/URPattern-Dataset/Annotated",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -591,7 +594,10 @@ def load_piece(piece_name):
     return d
 
 
-UNANNOTATED_JSONL_DIR = "/scratch/jhenson3/datasets/processed_jsonl_files"
+UNANNOTATED_JSONL_DIR = os.environ.get(
+    "UNANNOTATED_JSONL_DIR",
+    "/scratch/jhenson3/datasets/processed_jsonl_files",
+)
 UNANNOTATED_DATASETS = {
     "bimmuda": "bimmuda_processed.jsonl",
     "pop909cl": "pop909cl_processed.jsonl",
@@ -696,7 +702,7 @@ def _note_lookup(piece_dict):
     for m in piece_dict["measures"]:
         m_start = float(m["start"])
         for n in m["notes"]:
-            lookup[n["midi_idx"]] = (m_start + float(n["start"]), float(n["pitch"]))
+            lookup[n["midi_idx"]] = (m_start + float(n["start"]), float(n["pitch"]), m_start + float(n["start"]) + float(n["dur"]))
     return lookup
 
 
