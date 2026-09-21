@@ -78,7 +78,8 @@ def evaluate_piece(model, cfg_path, piece_name, args, kernel_args):
         per_label[label] = PR.retrieve_for_label(
             label, occurrences, query, query_occs, ordered_midi, sim_emb,
             args.candidate_stride, exclude_query=not args.include_query,
-            kernel_args=kernel_args)
+            kernel_args=kernel_args, piece=piece,
+            ref_duration=PR.reference_duration(label, occurrences, ref_occurrences, lookup))
 
     if args.top_k == "auto":
         top_k = sum(
@@ -105,6 +106,10 @@ def evaluate_piece(model, cfg_path, piece_name, args, kernel_args):
         "top_k": top_k,
         "unresolved_ref_labels": unresolved,
         "graph_kwargs": graph_kwargs,
+        "ref_durations": {
+            label: PR.reference_duration(label, occurrences, ref_occurrences, lookup)
+            for label in labels
+        },
         "metrics": metrics,
     }
 
@@ -141,11 +146,17 @@ def main():
     ap.add_argument("--checkpoint", default=PR.DEFAULT_CHECKPOINT)
     ap.add_argument("--cfg", default=PR.DEFAULT_CFG)
     ap.add_argument("--query-mode", choices=["ref", "first", "all"], default="ref")
-    ap.add_argument("--candidate-stride", type=int, default=1)
+    ap.add_argument("--candidate-stride", type=int, default=1,
+                    help="Sample every N distinct note onsets within each part (default: 1).")
     ap.add_argument("--top-k", default="auto")
     ap.add_argument("--overlap-threshold", type=float, default=0.5)
     ap.add_argument("--min-ref-match", type=float, default=0.5)
-    ap.add_argument("--include-query", action="store_true")
+    query_group = ap.add_mutually_exclusive_group()
+    query_group.add_argument("--include-query", dest="include_query", action="store_true",
+                             help="Include REF/query occurrences in candidates and evaluation (default).")
+    query_group.add_argument("--exclude-query", dest="include_query", action="store_false",
+                             help="Exclude exact query occurrences from candidates and evaluation.")
+    ap.set_defaults(include_query=True)
     ap.add_argument("--allow-overlap", action="store_true")
     ap.add_argument("--edge-top-k", type=int, default=None,
                     help="Override the learned edge selector to unconditioned top-k per destination.")
@@ -187,6 +198,7 @@ def main():
         "cfg": args.cfg,
         "pieces": args.pieces,
         "query_mode": args.query_mode,
+        "candidate_mode": "part_ref_duration",
         "top_k": args.top_k,
         "include_query": args.include_query,
         "allow_overlap": args.allow_overlap,

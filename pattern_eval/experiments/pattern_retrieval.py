@@ -8,7 +8,8 @@ for those labels. Each URPattern annotation group has its own `*_ann*.mxl`
 file with a REF marker; by default that REF occurrence is used as the query
 for the matching TSV label. Candidate contiguous note spans are ranked by a
 configurable embedding similarity to the query/prototype, then all labels'
-ranked lists are merged into one overall retrieval plan. Evaluation reports
+ranked lists are merged into one overall retrieval plan. Candidates use
+part-specific onset windows with the annotated REF duration. Evaluation reports
 precision, recall, and F1 for the returned plan against the annotated
 occurrences of the requested labels.
 
@@ -29,6 +30,7 @@ import os
 import sys
 import zipfile
 from collections import defaultdict
+from bisect import bisect_left
 from xml.etree import ElementTree as ET
 
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
@@ -343,6 +345,7 @@ def prototype_for_label(label, occurrences, row_of, emb, query_mode, ref_occurre
 
 
 def candidate_spans(ordered_midi, emb, lengths, stride):
+    """Legacy note-count windows retained for candidate-pool comparisons."""
     seen = set()
     for length in sorted(lengths):
         if length <= 0 or length > len(ordered_midi):
@@ -360,11 +363,62 @@ def candidate_spans(ordered_midi, emb, lengths, stride):
             }
 
 
+def part_time_candidates(piece, ordered_midi, emb, duration, stride=1, include_overlap=False):
+    """Pool notes within each part with onsets in [anchor, anchor + duration).
+
+    Anchors are distinct note onsets in original score time, sampled every
+    ``stride`` onsets per part. Notes at an anchor are always included together.
+    The final window may extend beyond the last note; membership uses onsets,
+    so sustained notes are not clipped. With include_overlap, also include notes
+    beginning before the anchor and sounding within the window.
+    """
+    if not duration > 0 or stride < 1:
+        raise ValueError('duration and stride must be positive')
+    row_of = {mid: row for row, mid in enumerate(ordered_midi)}
+    parts = defaultdict(list)
+    for measure in piece['measures']:
+        for note in measure['notes']:
+            mid = note['midi_idx']
+            if mid in row_of:
+                parts[note.get('part', 0)].append(
+                    (float(measure['start']) + float(note['start']), mid))
+    for part, notes in sorted(parts.items()):
+        notes.sort()
+        onsets = [onset for onset, _ in notes]
+        seen = set()
+        offsets = {note['midi_idx']: float(measure['start']) + float(note['start']) + float(note['dur'])
+                   for measure in piece['measures'] for note in measure['notes']
+                   if note['midi_idx'] in row_of} if include_overlap else {}
+        for start in sorted(set(onsets))[::stride]:
+            end = start + duration
+            left = bisect_left(onsets, start)
+            right = bisect_left(onsets, end - 1e-9)
+            selected = ([(onset, mid) for onset, mid in notes[:right]
+                         if offsets[mid] > start + 1e-9]
+                        if include_overlap else notes[left:right])
+            mids = frozenset(mid for _, mid in selected)
+            if not mids or mids in seen:
+                continue
+            seen.add(mids)
+            rows = [row_of[mid] for _, mid in selected]
+            yield {
+                'start_row': min(rows), 'end_row': max(rows),
+                'part': part, 'window_start': start, 'window_end': end,
+                'midi_indices': mids, 'embedding': emb[rows].mean(axis=0),
+            }
+
+
+def reference_duration(label, occurrences, ref_occurrences, lookup):
+    """REF first onset to last offset; unresolved REF uses first occurrence."""
+    ref = ref_occurrences.get(label, occurrences[label][0])
+    return max(lookup[mid][2] for mid in ref) - min(lookup[mid][0] for mid in ref)
+
+
 def retrieve_for_label(label, occurrences, query_vec, query_occs, ordered_midi, emb,
-                       candidate_stride, exclude_query, kernel_args, other_query_vecs=None):
-    lengths = {len(occ) for occ in occurrences[label]}
+                       candidate_stride, exclude_query, kernel_args, other_query_vecs=None,
+                       *, piece, ref_duration):
     rows = []
-    for cand in candidate_spans(ordered_midi, emb, lengths, candidate_stride):
+    for cand in part_time_candidates(piece, ordered_midi, emb, ref_duration, candidate_stride):
         if exclude_query and any(cand["midi_indices"] == q for q in query_occs):
             continue
         target_score = kernel_score(np, query_vec, cand["embedding"], **kernel_args)
@@ -384,6 +438,9 @@ def retrieve_for_label(label, occurrences, query_vec, query_occs, ordered_midi, 
             "other_score": other_score,
             "start_row": cand["start_row"],
             "end_row": cand["end_row"],
+            "part": cand["part"],
+            "window_start": cand["window_start"],
+            "window_end": cand["window_end"],
             "midi_indices": cand["midi_indices"],
         })
     rows.sort(key=lambda r: -r["score"])
@@ -454,32 +511,49 @@ def plot_retrieval_plan(path, piece_name, occurrences, query_occs_by_label, metr
     colors = {label: palette[i] for i, label in enumerate(labels)}
     background = "#dddddd"
 
-    gt_segments = []
+    note_parts = {
+        note["midi_idx"]: note.get("part", 0)
+        for measure in (piece_dict or {}).get("measures", [])
+        for note in measure["notes"]
+    }
+    parts = sorted(set(note_parts.values())) or [0]
+
+    def append_segments(target, mids, label, marker, rank):
+        by_part = defaultdict(list)
+        for mid in mids:
+            if mid in lookup:
+                by_part[note_parts.get(mid, 0)].append(mid)
+        for part, part_mids in by_part.items():
+            span = _span_time(part_mids, lookup)
+            if span is not None:
+                target[part].append((*span, label, marker, rank))
+
+    gt_segments = defaultdict(list)
     for label in labels:
         query_occs = query_occs_by_label.get(label, [])
         for occ in occurrences[label]:
             if exclude_query and any(occ == q for q in query_occs):
                 continue
-            span = _span_time(occ, lookup)
-            if span is not None:
-                gt_segments.append((*span, label, None, None))
+            append_segments(gt_segments, occ, label, None, None)
         for occ in query_occs:
-            span = _span_time(occ, lookup)
-            if span is not None:
-                gt_segments.append((*span, label, "query", None))
+            append_segments(gt_segments, occ, label, "query", None)
 
-    retrieved_segments = []
+    retrieved_segments = defaultdict(list)
     for rank, row in enumerate(metric_rows, start=1):
-        span = _span_time(row["midi_indices"], lookup)
-        if span is not None:
-            retrieved_segments.append((*span, row["rep_label"], row["is_tp"], rank))
+        append_segments(retrieved_segments, row["midi_indices"],
+                        row["rep_label"], row["is_tp"], rank)
 
-    all_segments = gt_segments + retrieved_segments
+    parts = sorted(set(parts) | set(gt_segments) | set(retrieved_segments))
+    all_segments = [segment for groups in (gt_segments, retrieved_segments)
+                    for segments in groups.values() for segment in segments]
     if not all_segments:
         return
 
     t_min = min(s for s, _, _, _, _ in all_segments)
     t_max = max(e for _, e, _, _, _ in all_segments)
+    if lookup:
+        t_min = min(t_min, min(note[0] for note in lookup.values()))
+        t_max = max(t_max, max(note[2] for note in lookup.values()))
     if piece_dict is not None:
         measure_starts_all = [float(m["start"]) for m in piece_dict["measures"]]
         measure_nums = {float(m["start"]): m.get("num", "?") for m in piece_dict["measures"]}
@@ -491,7 +565,9 @@ def plot_retrieval_plan(path, piece_name, occurrences, query_occs_by_label, metr
         measure_nums = {}
 
     fig_width = min(max(10, (t_max - t_min) * 0.35), 24)
-    fig, axes = plt.subplots(2, 1, figsize=(fig_width, 3.6), sharex=True)
+    n_parts = len(parts)
+    fig_height = max(3.6, 1.1 * 2 * n_parts + 1.6)
+    fig, axes = plt.subplots(2 * n_parts, 1, figsize=(fig_width, fig_height), sharex=True)
 
     def draw_row(ax, segments):
         ax.barh(0, t_max - t_min, left=t_min, height=0.8,
@@ -509,11 +585,13 @@ def plot_retrieval_plan(path, piece_name, occurrences, query_occs_by_label, metr
         ax.set_yticks([])
         ax.set_ylim(-0.6, 0.6)
 
-    draw_row(axes[0], gt_segments)
-    draw_row(axes[1], retrieved_segments)
-
-    axes[0].set_ylabel("ground truth", rotation=0, ha="right", va="center", fontsize=9)
-    axes[1].set_ylabel("retrieved", rotation=0, ha="right", va="center", fontsize=9)
+    for i, part in enumerate(parts):
+        draw_row(axes[i], gt_segments[part])
+        draw_row(axes[n_parts + i], retrieved_segments[part])
+        axes[i].set_ylabel(f"GT track {i + 1}\n(part {part})", rotation=0,
+                           ha="right", va="center", fontsize=9)
+        axes[n_parts + i].set_ylabel(f"Pred track {i + 1}\n(part {part})", rotation=0,
+                                     ha="right", va="center", fontsize=9)
 
     measure_starts = [ms for ms in measure_starts_all if t_min - 1 <= ms <= t_max + 1]
     for ax in axes:
@@ -534,8 +612,7 @@ def plot_retrieval_plan(path, piece_name, occurrences, query_occs_by_label, metr
     handles.append(mpatches.Patch(facecolor="white", edgecolor="black", label="REF query"))
     handles.append(mpatches.Patch(facecolor="white", edgecolor="black", hatch="//", label="retrieved FP"))
     fig.legend(handles=handles, loc="lower center", ncol=min(8, len(handles)), fontsize=8)
-    fig.tight_layout()
-    fig.subplots_adjust(bottom=0.25)
+    fig.tight_layout(rect=(0, 0.65 / fig_height, 1, 1))
     fig.savefig(path, dpi=160)
     plt.close(fig)
 
@@ -551,7 +628,8 @@ def main():
                     help="'ref' uses the annotated REF occurrence for each group; "
                          "'first' uses the first TSV occurrence as the exemplar; "
                          "'all' uses all occurrences as an oracle prototype.")
-    ap.add_argument("--candidate-stride", type=int, default=1)
+    ap.add_argument("--candidate-stride", type=int, default=1,
+                    help="Sample every N distinct note onsets within each part (default: 1).")
     ap.add_argument("--top-k", default="auto",
                     help="'auto' returns one slot per non-query reference occurrence; "
                          "'all' returns all candidates; or pass an integer.")
@@ -654,7 +732,9 @@ def main():
         per_label[label] = retrieve_for_label(
             label, occurrences, query, query_occs_by_label[label], ordered_midi, sim_emb,
             args.candidate_stride, exclude_query=not args.include_query,
-            kernel_args=kernel_args, other_query_vecs=other_query_vecs)
+            kernel_args=kernel_args, other_query_vecs=other_query_vecs,
+            piece=piece,
+            ref_duration=reference_duration(label, occurrences, ref_occurrences, lookup))
         if args.score_threshold is not None:
             per_label[label] = [
                 row for row in per_label[label]
@@ -711,6 +791,11 @@ def main():
             json.dump(
                 {k: v for k, v in metrics.items() if k != "rows"} | {
                     "rows": serial_rows,
+                    "candidate_mode": "part_ref_duration",
+                    "ref_durations": {
+                        label: reference_duration(label, occurrences, ref_occurrences, lookup)
+                        for label in occurrences
+                    },
                     "similarity_kernel": args.similarity_kernel,
                     "kernel_params": {
                         "poly_degree": args.kernel_poly_degree,
