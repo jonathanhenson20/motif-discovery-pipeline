@@ -23,6 +23,10 @@ Usage:
 """
 
 from __future__ import annotations
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import argparse
 import json
@@ -36,7 +40,7 @@ import rhythm_transform as R
 from pattern_graph import pattern_to_data
 from extract_features import load_model
 
-BASE = Path("/scratch/clabian2/URPattern-Dataset")
+BASE = Path(_os.path.join(_P.CONNOR_SCRATCH, "URPattern-Dataset"))
 
 # One random rhythm transform per view. "sr" (identity) is the safety fallback
 # only; "frag" is a compound transform, excluded from the rhythm-only stage.

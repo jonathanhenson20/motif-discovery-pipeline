@@ -18,11 +18,14 @@ Baselines:
 Reference (v2 report, Table tab:clustering-algorithm, Fixed/pretrain,
 26-piece avg): Est-F 0.47, Occ-F 0.12, 3L-F 0.24
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, json, time
 import numpy as np
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 from urpattern_eval import (
     load_piece, load_annotations, est_occ_thr_metrics,
     make_beat_windows_meter_aware, make_windows,

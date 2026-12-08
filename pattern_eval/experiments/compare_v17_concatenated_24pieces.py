@@ -5,16 +5,19 @@ genuinely polyphonic pieces. Companion to
 compare_pretrain_v19_concatenated_24pieces.py (pretrain + v19). Only v17 is
 run here -- pretrain's concatenated numbers already exist from that run.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 import os
 from urpattern_eval import load_model, load_pool
 from urpattern_eval_concatenated import run_window_level
 
-CFG = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/config.yaml"
-V17_CKPT = "/home/jhenson3/contrastive/runs/40songs_1bar_v17/backbone_finetuned.ckpt"
-OUT_BASE = "/home/jhenson3/analysis_out/pattern_recognition/contrastive/v17_polyphonic_24pieces/urpattern_eval_concatenated"
+CFG = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/config.yaml")
+V17_CKPT = _P.run_path("40songs_1bar_v17/backbone_finetuned.ckpt")
+OUT_BASE = _os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/contrastive/v17_polyphonic_24pieces/urpattern_eval_concatenated")
 
 PIECES = ["Bach-Invention11", "Bach-Invention1", "Bach-wtc2f02", "Bach-wtc2f05",
           "Bach-wtc2f15", "Bach-wtc2f16", "Bach-wtc2f23", "Beethoven-quartet14-1",

@@ -19,6 +19,10 @@ Usage:
     python urpattern_per_voice_histogram.py --piece Bach-Invention1 \
         --ckpt ~/contrastive/runs/40songs_1bar_v14/backbone_finetuned.ckpt
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import os
 import sys
 import argparse
@@ -69,7 +73,7 @@ def main():
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--ckpt-label", default=None)
     ap.add_argument("--beat_len", type=float, default=1.0)
-    ap.add_argument("--out-dir", default=os.path.expanduser("~/analysis_out/pattern_recognition/urpattern_per_voice_histogram"))
+    ap.add_argument("--out-dir", default=_os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/urpattern_per_voice_histogram"))
     args = ap.parse_args()
     ckpt_label = args.ckpt_label or os.path.basename(os.path.dirname(os.path.abspath(args.ckpt)))
 

@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
+import os
+EVAL_ROOT = _P.EVAL_ROOT  # dataset/, checkpoints/, moemb/ -- see paths.py
 """
 STAGE A: discover motifs by tracing diagonals in the note x note similarity
 matrix, so an occurrence's EXTENT is found rather than imposed by a window.
@@ -25,8 +31,7 @@ import sys, os, json, time
 from collections import defaultdict
 import numpy as np
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 import torch
 from torch_geometric.data import Batch
 
@@ -38,18 +43,19 @@ from urpattern_eval_concatenated import concatenate_parts, build_graph
 from qualifying_pieces import QUALIFYING_26
 import mir_eval.pattern as mp
 
-PRETRAIN = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/epoch27-step73927-val_loss2.5640.ckpt"
-V19      = "/home/jhenson3/contrastive/runs/40songs_1bar_v19/backbone_finetuned.ckpt"
-CFG      = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/config.yaml"
-TISMIR     = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt"
-TISMIR_CFG = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/config.yaml"
+PRETRAIN = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/epoch27-step73927-val_loss2.5640.ckpt")
+V19      = _P.run_path("40songs_1bar_v19/backbone_finetuned.ckpt")
+CFG      = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/config.yaml")
+TISMIR     = os.path.join(EVAL_ROOT, "checkpoints/tismir/epoch37-step357826-val_loss3.4517.ckpt")
+TISMIR_CFG = os.path.join(EVAL_ROOT, "checkpoints/tismir/config.yaml")
 
 # Default is the current backbone. "pretrain"/"v19" are the pre-ismir2026 era and
 # will NOT load while RAModel is on that branch -- kept only for the record.
-V24 = "/home/jhenson3/contrastive/runs/40songs_1bar_v24_tismir_cpu/backbone_finetuned.ckpt"
-V25 = "/home/jhenson3/contrastive/runs/40songs_1bar_v25_noteloss_cpu/backbone_finetuned.ckpt"
-V26 = "/home/jhenson3/contrastive/runs/v26/backbone_finetuned.ckpt"       # note-count windows (3-7 notes), new augmentation pool
-V27 = "/home/jhenson3/contrastive/runs/v27/backbone_finetuned.ckpt"       # 1-bar windows (v25 recipe), new augmentation pool
+V24 = os.path.join(EVAL_ROOT, "checkpoints/v24/backbone_finetuned.ckpt")
+V25 = os.path.join(EVAL_ROOT, "checkpoints/v25/backbone_finetuned.ckpt")
+V26 = os.path.join(EVAL_ROOT, "checkpoints/v26/backbone_finetuned.ckpt")  # note-count windows (3-7 notes), new augmentation pool
+V27 = os.path.join(EVAL_ROOT, "checkpoints/v27/backbone_finetuned.ckpt")  # 1-bar windows (v25 recipe), new augmentation pool
+V28 = os.path.join(EVAL_ROOT, "checkpoints/v28/backbone_finetuned.ckpt")  # variable TIME-span windows (1 beat .. 2 bars), new augmentation pool
 _KNOWN = {
     "pretrain": (PRETRAIN, CFG),
     "v19":      (V19, CFG),
@@ -58,6 +64,7 @@ _KNOWN = {
     "v25":      (V25, TISMIR_CFG),      # tismir + window CL + note-correspondence loss (Stage B)
     "v26":      (V26, TISMIR_CFG),      # note-unit windows + new augmentation pool
     "v27":      (V27, TISMIR_CFG),      # 1-bar windows + new augmentation pool (vs v25)
+    "v28":      (V28, TISMIR_CFG),      # variable time-span windows (1 beat .. 2 bars) + new augmentation pool
 }
 CKPTS = [(n, *_KNOWN[n]) for n in os.environ.get("DIAG_CKPTS", "tismir").split(",")]
 

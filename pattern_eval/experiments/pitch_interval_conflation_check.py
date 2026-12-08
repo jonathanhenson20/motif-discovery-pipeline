@@ -9,8 +9,12 @@ identity. Compares mean cosine similarity of:
 If (a) >> (b), that supports the conflation hypothesis -- the model treats
 generic small-interval motion as motif-1-like regardless of true identity.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
+# (repo code folders are on sys.path via paths.add_code_paths())
 import numpy as np
 import torch
 from torch_geometric.data import Batch
@@ -19,8 +23,8 @@ from ramodel.datasets.midi import MidiDataset, Piece
 
 from urpattern_eval import load_model, load_piece, load_annotations, DEVICE
 
-CKPT = "/home/jhenson3/contrastive/runs/40songs_1bar_v19/backbone_finetuned.ckpt"
-CFG = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/config.yaml"
+CKPT = _P.run_path("40songs_1bar_v19/backbone_finetuned.ckpt")
+CFG = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/config.yaml")
 STEP_THRESHOLD = 2   # semitones, <= this counts as "step"
 LEAP_THRESHOLD = 5   # semitones, >= this counts as "leap"
 

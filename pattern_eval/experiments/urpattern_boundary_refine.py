@@ -32,6 +32,10 @@ Usage:
         --beat_len 1.0 \
         --out-dir ~/analysis_out/pattern_recognition/urpattern_boundary_refine
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import os
 import sys
 import json
@@ -288,7 +292,7 @@ def main():
                           "before trimming, so best_subspan_trim can grow a span past its raw "
                           "boundary (e.g. recover a true 1.5-beat motif from a 1-beat raw run), "
                           "not just shrink it. 0.0 (default) = original shrink-only behavior.")
-    ap.add_argument("--out-dir", default=os.path.expanduser("~/analysis_out/pattern_recognition/urpattern_boundary_refine"))
+    ap.add_argument("--out-dir", default=_os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/urpattern_boundary_refine"))
     ap.add_argument("--ckpt-label", default=None)
     args = ap.parse_args()
 

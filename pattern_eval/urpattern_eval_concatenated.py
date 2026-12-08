@@ -27,8 +27,13 @@ measures sequentially per part -- note-level fields (midi_idx, pitch, dur,
 part, within-measure start) never change, meaning ground-truth annotation
 lookups (keyed on midi_idx) keep working with zero modification.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
+import os
 import sys
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
+# (repo code folders are on sys.path via paths.add_code_paths())
 import copy
 import numpy as np
 import torch
@@ -62,8 +67,8 @@ PIECE_DENOMINATOR = {
 }
 from sklearn.metrics import adjusted_rand_score
 
-CKPT = "/home/jhenson3/contrastive/runs/40songs_1bar_v19/backbone_finetuned.ckpt"
-CFG = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/config.yaml"
+CKPT = _P.run_path("40songs_1bar_v19/backbone_finetuned.ckpt")
+CFG = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/config.yaml")
 
 
 def concatenate_parts(piece_dict):
@@ -180,7 +185,12 @@ def full_report_header(piece_name, tag_prefix, min_fraction, raw_embeddings, rep
 
 
 def build_graph(piece_dict, enable_temporal=True, max_dt=None, k_voice=None,
-                horizontal_window_measures=4, vertical_window=24,
+                # 2026-12-08: defaults follow PG_HORIZONTAL_WINDOW_MEASURES /
+                # PG_VERTICAL_WINDOW (same env vars as pattern_graph.py and
+                # dp_boundary_discovery.py); unset = 4/24, identical to before.
+                # RL_h10v10's native setting is 1/12.
+                horizontal_window_measures=int(os.environ.get("PG_HORIZONTAL_WINDOW_MEASURES", "4")),
+                vertical_window=int(os.environ.get("PG_VERTICAL_WINDOW", "24")),
                 enable_horizontal=None, enable_vertical=True,
                 horizontal_bidirectional=True, vertical_bidirectional=True):
     """Whole-piece / snippet graph, matching the 4bar-2beat-rhythm-pitch-top20
@@ -502,17 +512,33 @@ def run_window_level(model, pool, piece_name, beat_len=None, bar_len=None, n_not
         print("  no windows")
         return
 
+    # WHOLE-PIECE encode once, then slice+pool per window -- matches the
+    # pattern used everywhere else in the project (align_refine.py's
+    # note_embeddings, diagonal_extract.py/novelty_curve_compare.py's
+    # note_similarity). Previously this built a SEPARATE graph per window
+    # (build_graph(snippet)), so each window's embedding came from a small
+    # isolated graph with zero context from the rest of the piece -- for a
+    # 1-note window that's a single node with no possible edges at all.
+    # Confirmed via a 2026-08-31 smoke test: 1-note windows under the old
+    # per-window scheme scored Occ-F 0.000 across all 26 pieces.
+    whole_data = build_graph(concat_dict, enable_temporal=enable_temporal, max_dt=max_dt)
+    if whole_data is None or not hasattr(whole_data, "midi_idx") or whole_data.midi_idx is None:
+        print(f"  [concatenated, {tag_prefix}] no usable whole-piece graph")
+        return
+    with torch.no_grad():
+        h_whole = model._shared_step(Batch.from_data_list([whole_data]).to(DEVICE), infer=True)["h"]
+    midi_to_row = {int(m): r for r, m in enumerate(whole_data.midi_idx.tolist())}
+
     # embed EVERY window (not just labeled ones) so the report/pattern map
     # covers the full timeline, including unannotated stretches as gaps
     all_tags, all_embeddings, all_true_labels = [], [], []
     all_orig_parts, all_orig_times = [], []
     for tag, snippet in windows:
-        data = build_graph(snippet, enable_temporal=enable_temporal, max_dt=max_dt)
-        if data is None:
+        window_rows = [midi_to_row[n["midi_idx"]] for m in snippet["measures"] for n in m["notes"]
+                       if n["midi_idx"] in midi_to_row]
+        if not window_rows:
             continue
-        batch = Batch.from_data_list([data]).to(DEVICE)
-        with torch.no_grad():
-            h = model._shared_step(batch, infer=True)["h"]
+        h = h_whole[window_rows]
         emb = pool_embedding(h, pool).cpu().numpy()
 
         counts = {}
@@ -623,7 +649,7 @@ def run_window_level(model, pool, piece_name, beat_len=None, bar_len=None, n_not
                 f.write(f"    {str(tag):>8s}  {part_str:>8s}  {otime_str:>8s}  {tl_str:>9s}  {cl}\n")
         print(f"  reconstructed report written -> {report_path}")
 
-    return {"ari": ari, "pairwise_f1": pw["f1"], "retrieval": retrieval_result}
+    return {"ari": ari, "pairwise_f1": pw["f1"], "retrieval": retrieval_result, "eot": eot}
 
 
 def run_boundary_refinement(model, pool, piece_name, beat_len=1.0, step=0.25, max_iters=5,
@@ -824,7 +850,7 @@ def run_boundary_refinement(model, pool, piece_name, beat_len=1.0, step=0.25, ma
                                 true_labels_after, retrieval_result)
 
 
-REPORT_DIR = "/home/jhenson3/analysis_out/pattern_recognition/contrastive/contrastive_dpitch_v19/urpattern_eval_concatenated"
+REPORT_DIR = _os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/contrastive/contrastive_dpitch_v19/urpattern_eval_concatenated")
 
 # Guarded so importing this module for its functions (e.g. a smoke-test
 # script doing `from urpattern_eval_concatenated import run_window_level`)

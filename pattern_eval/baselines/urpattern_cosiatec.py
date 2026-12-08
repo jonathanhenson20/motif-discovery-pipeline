@@ -49,6 +49,10 @@ Usage:
         --ckpt ~/contrastive/runs/40songs_1bar_v12/backbone_finetuned.ckpt \
         --out-dir ~/analysis_out/pattern_recognition/urpattern_cosiatec
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import os
 import sys
 import json
@@ -373,7 +377,7 @@ def main():
                      help="beats of extra context on each side ONLY for what the model sees when "
                           "embedding a span -- reported/scored boundaries are unaffected. 0 (default) = off.")
     ap.add_argument("--seed-threshold", default="auto", type=U._parse_threshold_arg)
-    ap.add_argument("--out-dir", default=os.path.expanduser("~/analysis_out/pattern_recognition/urpattern_cosiatec"))
+    ap.add_argument("--out-dir", default=_os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/urpattern_cosiatec"))
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)

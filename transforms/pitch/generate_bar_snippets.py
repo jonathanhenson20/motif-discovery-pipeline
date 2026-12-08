@@ -25,6 +25,10 @@ Usage:
         --bar_len 2 4 \
         --seed 42
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -34,7 +38,7 @@ import random
 import argparse
 from pathlib import Path
 
-sys.path.insert(0, os.path.expanduser("~/transformations"))
+sys.path.insert(0, _P.LEGACY_TRANSFORMATIONS)
 from pitch_transforms import sp_pt, ci, di, retrograde, pa, pa_tt
 
 # di_simple / pa_tt_simple removed entirely (2026-07-14): the keyless

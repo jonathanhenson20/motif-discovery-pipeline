@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
+import os
+EVAL_ROOT = _P.EVAL_ROOT  # dataset/, checkpoints/, moemb/ -- see paths.py
 """
 BASELINE: MoEmb (Wang, Lin & Su, TASLP 2026) -- "Learning Motif-centric
 Representations for Motive Discovery and Structure Similarity in Symbolic
@@ -26,20 +32,15 @@ M2BERT 0.108 | VMO 0.136 | SW-intervals 0.095.
 import sys, os, json, time
 from collections import defaultdict
 import numpy as np
-import torch
-# same catastrophic thread-sync overhead on small per-piece workloads as
-# every other torch-based eval script in this project at PyTorch's CPU
-# default (one thread per core) -- see train_contrastive.py.
-torch.set_num_threads(int(os.environ.get("MOEMB_NUM_THREADS", "1")))
 
-MOEMB_DIR = "/scratch/jhenson3/baselines/MoEmb-main"
-CKPT_DIR  = "/scratch/jhenson3/baselines/moemb_ckpt"
+MOEMB_DIR = os.path.join(EVAL_ROOT, "moemb/MoEmb-main")
+CKPT_DIR  = os.path.join(EVAL_ROOT, "moemb/moemb_ckpt")
 DICT      = MOEMB_DIR + "/data_creation/prepare_data/dict/CP.pkl"
 
 sys.path.insert(0, MOEMB_DIR)
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 import torch
+torch.set_num_threads(int(os.environ.get("MOEMB_NUM_THREADS", "1")))  # CPU thread-contention fix (from the pitch_transformations copy)
 from transformers import AutoConfig
 from data_creation.prepare_data.model import CP
 from M2BERT.model import MidiModernBERT
@@ -47,35 +48,19 @@ from M2BERT.finetune_model import TokenClassification
 
 from urpattern_eval import (
     load_piece, _note_lookup, true_patterns_for_mir_eval,
-    auto_threshold, cluster_windows, load_annotations,
+    auto_threshold, cluster_windows, pick_threshold,
 )
-from urpattern_eval_concatenated import concatenate_parts, score as retrieval_score, print_retrieval_metrics
+from urpattern_eval_concatenated import concatenate_parts
 from moemb_convert import piece_to_moemb_csv
 from qualifying_pieces import QUALIFYING_26
+from pattern_dump import PatternDump
 import mir_eval.pattern as mp
 
 MAX_LEN = 1024
-MIN_FRACTION = float(os.environ.get("MOEMB_MIN_FRACTION", "0.3"))  # matches run_window_level's default
-
-
-def true_labels_for_spans(spans, ordered_ids, note_to_motif, min_fraction=MIN_FRACTION):
-    """Majority-vote true motif label per reconstructed occurrence span --
-    same convention as baseline_m2bert.py's true_labels_for_windows and
-    run_window_level (urpattern_eval_concatenated.py)."""
-    labels = []
-    for a, b in spans:
-        counts, total = {}, 0
-        for t in range(a, b + 1):
-            total += 1
-            for m in note_to_motif.get(ordered_ids[t], []):
-                counts[m] = counts.get(m, 0) + 1
-        best = None
-        if counts and total > 0:
-            cand = max(counts, key=counts.get)
-            if counts[cand] / total >= min_fraction:
-                best = cand
-        labels.append(best)
-    return labels
+# MOEMB_ALL_PIECES=1: score pieces over MAX_LEN notes too, by flattening every
+# MAX_LEN-token chunk instead of skipping them (default keeps the original
+# behaviour so published numbers stay reproducible; only 19/26 pieces fit).
+ALL_PIECES = os.environ.get('MOEMB_ALL_PIECES', '0') == '1'
 
 
 def build_config():
@@ -89,12 +74,22 @@ def build_config():
     return c
 
 
-def load_stage(cp, ckpt_name, n_classes):
+def load_stage(cp, ckpt_name, n_classes, finetuned_backbone=None):
     m = TokenClassification(MidiModernBERT(bertConfig=build_config(),
                                            e2w=cp.event2word, w2e=cp.word2event),
                             n_classes, 768)
     ckpt = torch.load(os.path.join(CKPT_DIR, ckpt_name), map_location="cpu", weights_only=False)
     m.load_state_dict(ckpt["state_dict"], strict=True)
+    if finetuned_backbone:
+        # Our own contrastive fine-tuning only ever touches model.backbone
+        # (the bare MidiModernBERT, saved with its own unprefixed keys --
+        # see train_contrastive_moemb.py) and uses a throwaway projection
+        # head for the InfoNCE loss, never MoEmb's real 64-d embedding head.
+        # So we keep the classifier/embedding head from contrast_0.ckpt
+        # above and only swap in the fine-tuned backbone weights.
+        bb_ckpt = torch.load(finetuned_backbone, map_location="cpu", weights_only=False)
+        m.midibert.load_state_dict(bb_ckpt["state_dict"], strict=True)
+        print(f"  [moemb] swapped in fine-tuned backbone from {finetuned_backbone}", flush=True)
     m.eval()
     return m
 
@@ -104,6 +99,8 @@ def forward(model, tokens, n_out):
     attn = (t[:, :, 0] < 2).float()
     with torch.no_grad():
         pred = model.forward(t, attn, -1)
+    if ALL_PIECES:
+        return pred.reshape(-1, pred.shape[-1])   # every chunk, in order
     return pred[0]                      # (max_len, n_out)
 
 
@@ -148,29 +145,122 @@ def run_piece(cp, models, note_csv, dbeat_csv, n_notes):
     return spans, emb_logits, is_motif
 
 
+# ---- MoEmb's own grouping step (merged 2026-12-08 from the pitch_transformations copy;
+# imported by their_discovery_on_ours.py) ----
+from sklearn.cluster import AgglomerativeClustering
+
+THEIR_THRESHOLDS = [float(x) for x in os.environ.get("MOEMB_THEIR_THRESH", "0.3,0.4,0.5,0.6,0.7").split(",")]
+THEIR_N_CONTEXT = float(os.environ.get("MOEMB_THEIR_N_CONTEXT", "12.001"))
+THEIR_MIN_NOTES = int(os.environ.get("MOEMB_THEIR_MIN_NOTES", "4"))
+THEIR_MIN_CLUSTER = int(os.environ.get("MOEMB_THEIR_MIN_CLUSTER", "2"))
+
+
+def their_discovery(is_motif, is_start, is_end, emb, onsets, ordered_ids, lookup,
+                     threshold, n_context=THEIR_N_CONTEXT, min_notes=THEIR_MIN_NOTES,
+                     min_cluster_num=THEIR_MIN_CLUSTER):
+    """Reimplementation of MoEmb's OWN published motif-grouping step
+    (motif_discovery/motif_discovery_MoEmb.py's find_motives_sim), adapted to
+    our note representation since their script is hardcoded to BPS-motif's
+    CSV/MIDI file layout. Two real differences from our own discovery
+    (cluster_windows-based, used elsewhere in this file):
+      1. Candidate spans are EVERY onset-flagged-note -> offset-flagged-note
+         pairing within a context window (not just "next end after each
+         start" -- their candidate set is much larger/overlapping).
+      2. Clustering is sklearn AgglomerativeClustering (cosine metric,
+         average linkage, a FIXED distance threshold) rather than our
+         Otsu-cut approach.
+    Their own threshold is chosen via 5-fold CV on BPS-motif, picking
+    whichever threshold makes predicted-vs-true motif COUNT closest on the
+    training folds -- mildly supervised, and tied to BPS's own fold
+    structure, so not replicated here. Instead we sweep threshold directly
+    on our 26 pieces and report the best, same convention as every other
+    baseline in this project (SIATEC's variants, VMO's thresholds,
+    local-alignment's gap/min-score).
+    """
+    n = len(is_motif)
+    onset_idx = [i for i in range(n) if is_motif[i] and is_start[i]]
+    offset_idx = [i for i in range(n) if is_motif[i] and is_end[i]]
+    if not onset_idx or not offset_idx:
+        return []
+
+    candidates, feats = [], []
+    max_candidates = int(os.environ.get("MOEMB_MAX_CANDIDATES", "4000"))
+    for i in onset_idx:
+        for j in offset_idx:
+            if onsets[i] + n_context >= onsets[j] and onsets[i] < onsets[j] and (j + 1 - i) >= min_notes:
+                candidates.append((i, j + 1))
+                feats.append(emb[i:j + 1].mean(axis=0))
+                if len(candidates) > max_candidates:
+                    # AgglomerativeClustering builds a full O(n^2) pairwise distance
+                    # matrix -- at max_candidates=4000 that's already 4000^2 * 8B =
+                    # 128MB, and it grows quadratically. Without MoEmb's own MNID/
+                    # boundary filtering to restrict onset_idx/offset_idx (e.g. when
+                    # every note is treated as a candidate, as in
+                    # their_discovery_on_ours.py), a long/dense piece can generate
+                    # tens of thousands of candidates and blow up to multiple GB for
+                    # a SINGLE piece -- confirmed 2026-09-01 (99% RAM, 0% CPU, stuck
+                    # swapping). Bail out rather than let that happen silently.
+                    print(f"    !!! candidate count exceeded {max_candidates} "
+                          f"(n_context={n_context}, min_notes={min_notes}) -- "
+                          f"skipping this piece/threshold to avoid an O(n^2) memory blowup "
+                          f"in AgglomerativeClustering; raise MOEMB_MAX_CANDIDATES to override",
+                          flush=True)
+                    return []
+    if len(candidates) < 2:
+        return []
+    feats = np.array(feats)
+
+    clustering = AgglomerativeClustering(n_clusters=None, metric="cosine", linkage="average",
+                                          distance_threshold=1.0 - threshold).fit(feats)
+    labels = clustering.labels_
+
+    by_cluster = defaultdict(list)
+    for (a, b), c in zip(candidates, labels):
+        by_cluster[int(c)].append((a, b))
+
+    patterns = []
+    for c, spans_ in by_cluster.items():
+        if len(spans_) < min_cluster_num:
+            continue
+        occs = []
+        for a, b in spans_:
+            occ = sorted(lookup[ordered_ids[t]] for t in range(a, b))
+            if occ:
+                occs.append(occ)
+        if len(occs) >= min_cluster_num:
+            patterns.append(occs)
+    return patterns
+
+
 def score(ref, est):
     if not ref or not est:
         return None
-    return (mp.establishment_FPR(ref, est)[0],
-            mp.occurrence_FPR(ref, est)[0],
-            mp.three_layer_FPR(ref, est)[0])
+    est_f, est_p, est_r = mp.establishment_FPR(ref, est)
+    occ_f, occ_p, occ_r = mp.occurrence_FPR(ref, est)
+    tl_f, tl_p, tl_r = mp.three_layer_FPR(ref, est)
+    # F1s first (unchanged positions, matches every existing a[0]/a[1]/a[2]
+    # reader below), P/R appended -- 2026-11-03, for the results-summary P/R
+    # backfill.
+    return (est_f, occ_f, tl_f, est_p, est_r, occ_p, occ_r, tl_p, tl_r)
 
 
 def main():
     pieces = sys.argv[1:] or QUALIFYING_26
     cp = CP(DICT)
+    finetuned_backbone = os.environ.get("MOEMB_FINETUNED_BACKBONE")
     models = dict(
         mnid=load_stage(cp, "mnid_0.ckpt", 3),
         boundary=load_stage(cp, "boundary_0.ckpt", 6),
-        moemb=load_stage(cp, "contrast_0.ckpt", 64),
+        moemb=load_stage(cp, "contrast_0.ckpt", 64, finetuned_backbone=finetuned_backbone),
     )
-    print("all three fold-0 models loaded", flush=True)
+    print("all three fold-0 models loaded" +
+          (" (moemb backbone fine-tuned)" if finetuned_backbone else ""), flush=True)
 
     tmp_dir = os.environ.get("MOEMB_TMP_DIR", "/tmp/moemb_csv")
     os.makedirs(tmp_dir, exist_ok=True)
 
     acc, npat, nspans = [], [], []
-    retr_acc = []
+    dump = PatternDump(os.environ.get('MOEMB_OUT_DIR'), os.environ.get('MOEMB_LABEL', 'moemb'))
     for p in pieces:
         t0 = time.time()
         try:
@@ -180,18 +270,30 @@ def main():
             note_csv = f"{tmp_dir}/{p}_notes.csv"
             dbeat_csv = f"{tmp_dir}/{p}_dbeats.csv"
             n = piece_to_moemb_csv(p, note_csv, dbeat_csv)
-            if n < 10 or n > MAX_LEN:
+            if n < 10 or (n > MAX_LEN and not ALL_PIECES):
                 print(f"  skip {p}: n_notes={n} (need 10..{MAX_LEN})", flush=True)
                 continue
 
-            # SAME note ordering as the converter -> aligns with `ids` below
-            ordered_ids = []
+            # SAME note ordering as the converter's CSV writer -- must match EXACTLY,
+            # tie-break included, since `spans` are index ranges into the model's
+            # sequence and this list maps those indices back to real notes. Confirmed
+            # bug (fixed here): this used to tie-break by midi_idx while
+            # piece_to_moemb_csv's rows.sort() tie-breaks by (pitch, dur, measure) --
+            # for any simultaneous-onset notes (a chord, or several voices attacking
+            # together -- common in this dataset), the model's index and this list
+            # could point to two different physical notes, silently swapping pitches
+            # in every reconstructed occurrence that touched one.
+            rows = []
             for m in concat["measures"]:
                 for nn in m["notes"]:
-                    if nn.get("midi_idx") in lookup:
-                        ordered_ids.append(nn["midi_idx"])
-            ordered_ids = [i for o, i in sorted(zip(
-                [lookup[i][0] for i in ordered_ids], ordered_ids))]
+                    idx = nn.get("midi_idx")
+                    if idx not in lookup:
+                        continue
+                    onset, pitch = lookup[idx][0], lookup[idx][1]
+                    dur = nn.get("dur", 1.0)
+                    rows.append(((onset, int(pitch), dur, m.get("num", 0)), idx))
+            rows.sort(key=lambda r: r[0])
+            ordered_ids = [idx for _, idx in rows]
 
             spans, emb, is_motif = run_piece(cp, models, note_csv, dbeat_csv, n)
             nspans.append(len(spans))
@@ -205,19 +307,7 @@ def main():
             nr = np.linalg.norm(pooled, axis=1, keepdims=True); nr[nr == 0] = 1.0
             pooled = pooled / nr
             sim = pooled @ pooled.T
-            labels = cluster_windows(sim, auto_threshold(sim))
-
-            note_to_motif = load_annotations(p)
-            true_labels = true_labels_for_spans(spans, ordered_ids, note_to_motif)
-            n_labeled = sum(1 for l in true_labels if l is not None)
-            if n_labeled >= 3:
-                labeled_idx = [i for i, l in enumerate(true_labels) if l is not None]
-                tl_sub = [true_labels[i] for i in labeled_idx]
-                cl_sub = [labels[i] for i in labeled_idx]
-                ari, pw, macro, topk = retrieval_score(tl_sub, cl_sub, f"moemb {p}")
-                rr = print_retrieval_metrics(true_labels, sim, f"moemb {p}")
-                if rr is not None:
-                    retr_acc.append((ari, pw["f1"], rr["map"], rr["mrr"]))
+            labels = cluster_windows(sim, pick_threshold(sim))
 
             by = defaultdict(list)
             for (a, b), c in zip(spans, labels):
@@ -226,6 +316,7 @@ def main():
                     by[int(c)].append(occ)
             est = [v for v in by.values() if len(v) >= 2]
             npat.append(len(est))
+            dump.add(p, est)
             s = score(true_patterns_for_mir_eval(piece_dict, p), est)
             if s:
                 acc.append(s)
@@ -235,26 +326,26 @@ def main():
         except Exception as e:
             print(f"  !!! {p}: {type(e).__name__}: {e}", flush=True)
 
+    dump.save()
     print("\n" + "=" * 84)
     print("MOEMB BASELINE  (ours 0.344 | SIATEC-BB 0.296 | M2BERT 0.108 | VMO 0.136 | SW 0.095)")
     print("=" * 84)
-    result = {}
     if acc:
         a = np.mean(acc, axis=0)
         nz = sum(1 for x in acc if x[1] > 0)
         print(f"  Est={a[0]:.3f}  Occ={a[1]:.3f}  3L={a[2]:.3f}   Occ>0 {nz}/{len(acc)}"
               f"   mean_spans/piece={np.mean(nspans):.0f}  mean_pats/piece={np.mean(npat):.0f}")
-        result.update(est=a[0], occ=a[1], tl=a[2], nonzero=nz, n=len(acc),
-                      mean_spans=float(np.mean(nspans)), mean_patterns=float(np.mean(npat)))
-    if retr_acc:
-        r = np.mean(retr_acc, axis=0)
-        print(f"  [retrieval, {len(retr_acc)}/{len(acc) or len(retr_acc)} pieces had >=3 labeled spans]"
-              f"  ARI={r[0]:+.4f}  Pairwise F1={r[1]:.4f}  mAP={r[2]:.4f}  MRR={r[3]:.4f}")
-        result.update(ari=float(r[0]), pw_f1=float(r[1]), map_=float(r[2]), mrr=float(r[3]),
-                      n_retrieval=len(retr_acc))
-    if result:
+        print(f"    Est P={a[3]:.3f} R={a[4]:.3f}  Occ P={a[5]:.3f} R={a[6]:.3f}  "
+              f"3L P={a[7]:.3f} R={a[8]:.3f}")
+        os.makedirs(os.environ.get("MOEMB_OUT_DIR", os.getcwd()), exist_ok=True)
         out = os.path.join(os.environ.get("MOEMB_OUT_DIR", os.getcwd()), "baseline_moemb.json")
-        json.dump(result, open(out, "w"), indent=2)
+        json.dump(dict(est=a[0], occ=a[1], tl=a[2],
+                       est_p=float(a[3]), est_r=float(a[4]),
+                       occ_p=float(a[5]), occ_r=float(a[6]),
+                       tl_p=float(a[7]), tl_r=float(a[8]),
+                       nonzero=nz, n=len(acc),
+                       mean_spans=float(np.mean(nspans)), mean_patterns=float(np.mean(npat))),
+                  open(out, "w"), indent=2)
         print(f"\nwrote {out}")
     else:
         print("  no pieces produced a usable score")

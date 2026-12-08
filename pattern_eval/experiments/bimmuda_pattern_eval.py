@@ -22,6 +22,10 @@ Usage:
     python bimmuda_pattern_eval.py \\
         --jsonl ... --song_indices 0 2 4 --checkpoint ...
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -38,7 +42,7 @@ from scipy.spatial.distance import squareform
 
 import torch
 
-sys.path.insert(0, os.path.expanduser("~/RAModel"))
+sys.path.insert(0, _P.RAMODEL_DIR)
 from ramodel.datasets.midi import MidiDataset, Piece
 from ramodel.datasets.midi_graph import MidiGraphDataset
 from hydra.utils import instantiate
@@ -46,7 +50,7 @@ from omegaconf import OmegaConf
 from torch_geometric.data import Batch
 
 
-JSONL_DEFAULT = "/scratch/jhenson3/datasets/processed_jsonl_files/bimmuda_processed.jsonl"
+JSONL_DEFAULT = _os.path.join(_P.DATA_ROOT, "processed_jsonl_files/bimmuda_processed.jsonl")
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +61,7 @@ def load_model(checkpoint_path):
     print(f"  Loading {checkpoint_path}")
     ckpt = torch.load(os.path.expanduser(checkpoint_path),
                       map_location="cpu", weights_only=False)
-    cfg = OmegaConf.load(os.path.expanduser("~/runs/graph_edge_pretrain/config.yaml"))
+    cfg = OmegaConf.load(_os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain/config.yaml"))
     model = instantiate(cfg.model)
     missing, unexpected = model.load_state_dict(ckpt["state_dict"], strict=False)
     if missing:
@@ -270,7 +274,7 @@ def main():
                         help="Window step in bars (default: bar_len = non-overlapping)")
     parser.add_argument("--threshold", type=float, default=0.93)
     parser.add_argument("--output_dir",
-                        default="~/transformations/results/bimmuda_pattern_eval")
+                        default=_os.path.join(_P.LEGACY_TRANSFORMATIONS, "results/bimmuda_pattern_eval"))
     args = parser.parse_args()
 
     output_dir = os.path.expanduser(args.output_dir)

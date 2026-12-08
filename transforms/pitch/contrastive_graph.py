@@ -1,3 +1,7 @@
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import random
 import sys
 import os
@@ -5,7 +9,7 @@ import torch
 from torch.utils.data import Dataset
 from torch_geometric.data import Batch, Data
 
-sys.path.insert(0, os.path.expanduser("~/transformations"))
+sys.path.insert(0, _P.LEGACY_TRANSFORMATIONS)
 from pitch_transforms import sp_pt, ci, retrograde, pa, pa_tt, di
 
 # Transforms that don't need a key — always available.

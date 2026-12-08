@@ -12,6 +12,10 @@ Usage:
 """
 
 from __future__ import annotations
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import argparse
 import sys
@@ -23,7 +27,7 @@ from pytorch_lightning.callbacks import ModelCheckpoint, LearningRateMonitor
 from pytorch_lightning.loggers import TensorBoardLogger
 from torch.utils.data import DataLoader, random_split
 
-RAMODEL = Path("/home/jhenson3/RAModel")
+RAMODEL = Path(_P.RAMODEL_DIR)
 CONTRASTIVE = Path(__file__).parent
 sys.path.insert(0, str(RAMODEL))
 sys.path.insert(0, str(CONTRASTIVE))
@@ -53,14 +57,30 @@ class _SetEpochCallback(pl.Callback):
 # (below, kept for the record) will NOT load on that branch, and this one will
 # not load on main -- one era per branch.
 #   OLD: ~/runs/graph_edge_pretrain_dpitch_fixed/epoch27-step73927-val_loss2.5640.ckpt
-CKPT_DIR  = Path("/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20")
+CKPT_DIR  = Path(_os.path.join(_P.PRETRAIN_SCRATCH, "4bar-2beat-rhythm-pitch-top20"))
 CKPT_PATH = CKPT_DIR / "epoch37-step357826-val_loss3.4517.ckpt"
 CFG_PATH  = CKPT_DIR / "config.yaml"
-JSONL_DIR = Path("/scratch/jhenson3/datasets/processed_jsonl_files")
+JSONL_DIR = Path(_os.path.join(_P.DATA_ROOT, "processed_jsonl_files"))
 DATASETS  = [
     "bachchorales", "barbershop", "bimmuda", "cmad", "cocopops",
     "essen", "melodyhub", "pop909_official_train", "urmp",
 ]
+# 2026-10-13 dataset-relevance ablation: drops cmad/cocopops/essen/bimmuda,
+# the four judged least stylistically close to URPattern's classical/art-
+# music repertoire (vs. bachchorales/urmp/pop909's closer fit) -- a
+# relevance argument, not a data-quality one. Select with --datasets relevant.
+RELEVANT_DATASETS = ["bachchorales", "barbershop", "melodyhub", "pop909_official_train", "urmp"]
+# 2026-10-25 "keep all tracks" direction: confirmed by sampling raw part-
+# counts across 15 songs/dataset -- bachchorales (4 parts, SATB), barbershop
+# (6), cmad (5-17, variable ensemble size), pop909_official_train (3), urmp
+# (2-3) are genuinely multi-voice in their raw form; bimmuda/cocopops/essen/
+# melodyhub are single-part even before any melody extraction, so running
+# them with --keep-all-voices would be a no-op. Select with --datasets
+# polyphonic. Note this is NOT identical to RELEVANT_DATASETS: melodyhub is
+# relevant but monophonic (drops out here), cmad is polyphonic but judged
+# not stylistically close to URPattern (included here anyway, since the
+# instruction was "only polyphonic", not "polyphonic and relevant").
+POLYPHONIC_DATASETS = ["bachchorales", "barbershop", "cmad", "pop909_official_train", "urmp"]
 
 
 def resolve_jsonl(ds: str) -> Path:
@@ -71,21 +91,51 @@ def resolve_jsonl(ds: str) -> Path:
     return JSONL_DIR / f"{ds}_processed.jsonl"
 
 
-def load_backbone():
+def load_backbone(pretrain_dir=None, edge_k_top_override=None):
+    """pretrain_dir: directory containing a single *.ckpt + config.yaml, e.g. a
+    freshly-extracted ~/runs/<name>/ (see small-window.zip, 2026-09-09). Falls
+    back to the hardcoded tismir CKPT_DIR/CKPT_PATH/CFG_PATH above when None,
+    so every prior call site (no args) is unaffected.
+
+    edge_k_top_override: when set, overrides cfg.model.edge_pred.k_top to this
+    value AND forces k_top_horizontal/k_top_vertical to null -- e.g. the
+    small-window checkpoint's own config ships k_top_horizontal=3/k_top_vertical=2
+    (separate per-edge-type budgets); this flag switches to a single unified
+    top-k across all edge types instead, without needing a second physical
+    config.yaml on disk. None (default) leaves the loaded config untouched --
+    "the original config setting" is just calling this with no override."""
     from omegaconf import OmegaConf
     from hydra.utils import instantiate
-    cfg   = OmegaConf.load(CFG_PATH)
+
+    if pretrain_dir is not None:
+        ckpts = list(Path(pretrain_dir).glob("*.ckpt"))
+        if len(ckpts) != 1:
+            raise SystemExit(f"[backbone] expected exactly one *.ckpt in {pretrain_dir}, found {len(ckpts)}")
+        ckpt_path = ckpts[0]
+        cfg_path = Path(pretrain_dir) / "config.yaml"
+    else:
+        ckpt_path, cfg_path = CKPT_PATH, CFG_PATH
+
+    cfg = OmegaConf.load(cfg_path)
+    if edge_k_top_override is not None:
+        cfg.model.edge_pred.k_top = edge_k_top_override
+        cfg.model.edge_pred.k_top_horizontal = None
+        cfg.model.edge_pred.k_top_vertical = None
+        print(f"[backbone] edge_pred override: k_top={edge_k_top_override}, "
+              f"k_top_horizontal=null, k_top_vertical=null")
+
     model = instantiate(cfg.model)
-    ckpt  = torch.load(CKPT_PATH, map_location="cpu")
+    ckpt  = torch.load(ckpt_path, map_location="cpu")
     state = ckpt.get("state_dict", ckpt)
     missing, unexpected = model.load_state_dict(state, strict=False)
+    print(f"[backbone] loaded {ckpt_path}")
     print(f"[backbone] missing={len(missing)} unexpected={len(unexpected)}")
     return model
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out-dir",           type=Path,  default=Path.home() / "contrastive/runs")
+    parser.add_argument("--out-dir",           type=Path,  default=Path(_P.RUNS_DIR))
     parser.add_argument("--chunk-bars",        type=int,   default=4)
     parser.add_argument("--stride-bars",       type=int,   default=None,
                         help="window step in bars (default: chunk-bars = non-overlapping). "
@@ -111,6 +161,13 @@ def main():
     parser.add_argument("--seed",              type=int,   default=42)
     parser.add_argument("--max-songs-per-dataset", type=int, default=None,
                         help="cap songs loaded per dataset before windowing")
+    parser.add_argument("--max-songs-override", type=str, default=None,
+                        help="2026-10-27: per-dataset cap overriding --max-songs-per-dataset for "
+                             "specific datasets, format 'name=N,name2=N2'. Use when one dataset in "
+                             "the pool has far more songs available than the rest (e.g. pop909_"
+                             "official_train has 809 vs. 22-53 for cmad/bachchorales/barbershop/urmp) "
+                             "and a single global cap can't give it a different ceiling than the "
+                             "others.")
     parser.add_argument("--pad-beats", type=float, default=0.0,
                         help="fixed beats of real, untransformed context on each side of "
                              "every window (padded-context trick). Ignored if --pad-bars "
@@ -171,24 +228,157 @@ def main():
                              "level before any dataset is constructed, so every _random_transform "
                              "call (both ContrastiveGraphDataset and WholePieceContrastiveDataset) "
                              "sees the reduced set with no other code changes needed.")
+    parser.add_argument("--augment-intensity", choices=["normal", "hard"], default="normal",
+                        help="2026-10-13: 'hard' escalates each transform's own intensity "
+                             "parameter (not a blanket multiplier -- chosen per-transform after "
+                             "checking what's actually safe to turn up): contour_scale's interval-"
+                             "scale range (0.6,1.5)->(0.4,2.0), imeta_contour's swing (-3..3)->"
+                             "(-5..5), imeta_rhythm's pitch-walk step/reach (-4..4)/14->(-6..6)/20, "
+                             "elaboration's ornamented-gap fraction 1/3->1/2, contraction's dropped-"
+                             "note fraction 1/4->1/3, rt_aug/rt_dim's scale factor 2.0/0.5->2.5/0.4, "
+                             "pitch jitter's hit-fraction/amplitude 0.2,(+-1,+-2)->0.35,(+-1,+-2,+-3), "
+                             "rhythm jitter's touched-note fraction 0.25->0.40 (NOT the shift amount "
+                             "itself, which is deliberately capped at half the inter-onset-interval "
+                             "to guarantee no overlap -- see rhythm_transform.ra). 'normal' "
+                             "(default) reproduces every existing checkpoint's recipe exactly.")
+    parser.add_argument("--pretrain-dir", type=Path, default=None,
+                        help="directory holding a single *.ckpt + config.yaml to use as the "
+                             "pretrained backbone, instead of the hardcoded tismir CKPT_DIR "
+                             "above -- e.g. a freshly-extracted ~/runs/small-window/. None "
+                             "(default) uses tismir, unchanged from every prior run.")
+    parser.add_argument("--transform-weight-table", type=Path, default=None,
+                        help="2026-11-13: path to a {transform_name: weight} JSON table (see "
+                             "measure_transform_similarity.py) -- scales each window's "
+                             "contribution to the InfoNCE loss in module.py's _contrastive_loss "
+                             "by how close that transform's positive 'should' be, instead of "
+                             "flat InfoNCE's one-size-fits-all target. None (default) = every "
+                             "transform weighted 1.0, byte-for-byte the same as every prior run "
+                             "(see dataset.TRANSFORM_CL_WEIGHT).")
+    parser.add_argument("--edge-k-top-override", type=int, default=None,
+                        help="overrides the loaded config's model.edge_pred.k_top to this "
+                             "value and forces k_top_horizontal/k_top_vertical to null -- "
+                             "for checkpoints (like small-window) whose own config uses "
+                             "separate horizontal/vertical top-k budgets instead of one "
+                             "unified k_top. None (default) leaves the config as-is.")
     parser.add_argument("--init-ckpt", type=Path, default=None,
                         help="warm-start both backbone AND projection head from a previous "
                              "run's full_finetuned.ckpt (see the save step below) -- instead "
                              "of the pretrained backbone + a freshly-initialized projection "
                              "head. Backbone still loads from the pretrained CKPT_PATH first, "
                              "then this overrides both parts if given.")
-    parser.add_argument("--window-unit", choices=["bars", "notes"], default="bars",
+    parser.add_argument("--window-unit", choices=["bars", "notes", "time"], default="bars",
                         help="v26: 'notes' windows a song by NOTE COUNT (see --n-notes-choices) "
                              "instead of a fixed --chunk-bars span, drawing a fresh size per "
                              "window (varies ACROSS windows, never within one anchor/positive "
                              "pair). Motivated by real URPattern occurrences clustering around "
-                             "3-6 notes regardless of --chunk-bars-style bar span. Mutually "
+                             "3-6 notes regardless of --chunk-bars-style bar span. 'time': "
+                             "windows by a continuous TIME span instead (see --time-min-beats/"
+                             "--time-max-bars/--time-min-notes) -- a different axis from 'notes': "
+                             "a fixed time span can hold very different note counts depending on "
+                             "local rhythmic density. Both 'notes' and 'time' are mutually "
                              "exclusive with --pad-beats/--pad-bars/--whole-piece (see "
-                             "extract_note_windows's docstring for why padding isn't supported).")
-    parser.add_argument("--n-notes-choices", type=str, default="3,4,5,6,7",
-                        help="comma-separated note-count choices for --window-unit notes "
-                             "(default: 3,4,5,6,7, matching the real URPattern occurrence-length "
-                             "distribution's dense region). Ignored unless --window-unit notes.")
+                             "extract_note_windows's/extract_time_windows's docstrings for why "
+                             "padding isn't supported).")
+    parser.add_argument("--n-notes-choices", type=str, default="2,3,4,5,6,7,8,9",
+                        help="comma-separated note-count choices for --window-unit notes. "
+                             "Widened from 3,4,5,6,7 (2026-10-13) after pulling the real full "
+                             "note-count histogram: 2 notes alone is 8.0%% of real occurrences "
+                             "(matches the floor gap fixed on --window-unit time), and 3..9 "
+                             "covers 86.3%% of real occurrences vs 3..7's 81.0%%. This is a FLAT "
+                             "draw, not frequency-weighted -- rarer large sizes get drawn more "
+                             "often in training than they occur in real data. Ignored unless "
+                             "--window-unit notes.")
+    parser.add_argument("--n-notes-weighted", action="store_true",
+                        help="draw --window-unit notes' size from the REAL URPattern note-count "
+                             "frequency (2:8.0%%, 3:16.5%%, 4:25.4%%, 5:12.1%%, 6:20.4%%, 7:6.6%%, "
+                             "8:3.3%%, 9:2.0%%) instead of uniform over --n-notes-choices. Follow-up "
+                             "to the 2026-10-13 flat (2..9) widening, which over-represents rare "
+                             "large sizes relative to how often they really occur. Only applies "
+                             "when --n-notes-choices is left at its default (2,3,4,5,6,7,8,9) --"
+                             " errors if you've also customized the choice list, since the "
+                             "hardcoded weights wouldn't line up. Ignored unless --window-unit notes.")
+    parser.add_argument("--note-pad-fraction", type=float, default=0.0,
+                        help="NOTE-COUNT-based padding for --window-unit notes (2026-10-13) -- a "
+                             "different mechanism from --pad-beats/--pad-bars (measure-grid-"
+                             "specific, not supported for notes/time windows). For a window of "
+                             "actual size n, pads floor(n * this) notes on EACH side from the same "
+                             "note stream -- e.g. 0.5 on a 7-note window pads 3 notes each side. "
+                             "0.0 (default) = no padding. Ignored unless --window-unit notes.")
+    parser.add_argument("--note-pad-mode", choices=["real", "transform_crop"], default="real",
+                        help="How --note-pad-fraction's padding is treated (2026-10-13). 'real' "
+                             "(default): padding notes stay untransformed, same philosophy as "
+                             "--pad-beats/--pad-bars -- only the core window gets the drawn "
+                             "transform, pooling averages over core only (core_mask). "
+                             "'transform_crop': the FULL padded region (core + pad) is transformed "
+                             "as ONE unit, then re-cropped back to core-size by TIME BOUNDARY (not "
+                             "note position) -- the padding is no longer real, it's the SAME "
+                             "augmented passage the core came from. Works for every transform in "
+                             "the pool, including count-changing ones (elaboration/contraction), "
+                             "because every transform preserves the region's span exactly or by a "
+                             "known rule (see dataset.py's _transform_time_bounds). Requires "
+                             "--note-pad-fraction > 0 and --window-unit notes.")
+    parser.add_argument("--pad-whole-piece", action="store_true",
+                        help="2026-11-03, mentor direction: pad with up to the WHOLE rest of the "
+                             "song (not a small bounded fraction/count) -- core_mask still marks "
+                             "only the drawn window as core, so pooling/loss is unaffected; this "
+                             "bakes whole-piece context INTO training, instead of only swapping it "
+                             "in at eval time (which measurably HURT on BPS: Occ-F 0.300->0.265 on "
+                             "tismir, 0.301->0.249 on v28 -- see bps_m2bert_investigation.txt and "
+                             "job 31489497 -- most likely because eval-only whole-piece encoding is "
+                             "out-of-distribution for a model trained on small isolated windows). "
+                             "NOT literally unbounded, though -- dataset.py's PAD_WHOLE_PIECE_MAX_"
+                             "EACH_SIDE (30 notes/side) caps it: a literal unbounded slice is "
+                             "O(song length) per window (O(song length^2) per song overall), "
+                             "confirmed to time out building windows for just 9 songs at real "
+                             "training-dataset lengths. The cap itself doesn't scale smoothly with "
+                             "node count either -- confirmed a real performance cliff in "
+                             "pattern_to_data/build_candidates's edge-building on dense material "
+                             "(cmad, cap=50 timed out; pop909, cap=100 took ~3.8s/window vs <15ms "
+                             "at cap=50) -- 30 is validated fast on bachchorales/pop909/cmad, the "
+                             "three most extreme training datasets, NOT root-caused further under "
+                             "time pressure. Requires --window-unit notes and --note-pad-mode real "
+                             "(the default) -- mutually exclusive with --note-pad-fraction.")
+    parser.add_argument("--max-windows-per-song", type=int, default=None,
+                        help="2026-11-03: cap how many windows a single song contributes (random "
+                             "subsample, not just the first K, so coverage isn't biased toward the "
+                             "song's opening). Without this, a long/dense song (cmad averages 3525 "
+                             "notes, max 8282) contributes far more training examples than a short "
+                             "one (essen averages 52) purely from being long, not from having "
+                             "proportionally more distinct content worth training on -- matters most "
+                             "with --pad-whole-piece (each window costs much more there) but applies "
+                             "to any recipe. None (default) = no cap, unchanged from every prior run.")
+    parser.add_argument("--time-min-beats", type=float, default=1.0,
+                        help="lower bound (beats) for --window-unit time's per-window span draw. "
+                             "Ignored unless --window-unit time.")
+    parser.add_argument("--time-max-bars", type=float, default=3.0,
+                        help="upper bound (in BARS, scaled by each song's own bar length) for "
+                             "--window-unit time's per-window span draw. Widened from 2.0 "
+                             "(2026-10-13) after checking real URPattern occurrences: 5.9%% span "
+                             "more than 2 bars. Ignored unless --window-unit time.")
+    parser.add_argument("--time-min-notes", type=int, default=2,
+                        help="note-count floor for --window-unit time -- if a drawn time span "
+                             "contains fewer notes than this, the window is extended past the "
+                             "span until the floor is met. Lowered from 3 (2026-10-13) after "
+                             "checking real URPattern occurrences: 8.0%% have fewer than 3 notes. "
+                             "Ignored unless --window-unit time.")
+    parser.add_argument("--time-max-rest-fraction", type=float, default=0.5,
+                        help="CONFIRMED BUG FIX (2026-10-13): the min-notes floor extension used "
+                             "to have no cap, so a sparse passage (long rests) could stretch a "
+                             "window to 262+ beats chasing the next real note -- measured "
+                             "directly on the actual v28 training data. This rejects (not "
+                             "truncates) any window, including floor-extended ones, whose final "
+                             "span is more than this fraction silence -- same philosophy as "
+                             "--window-unit bars' existing rest-fraction filter. Ignored unless "
+                             "--window-unit time.")
+    parser.add_argument("--time-weighted", action="store_true",
+                        help="2026-10-19: draw --window-unit time's span from the REAL URPattern "
+                             "occurrence-span histogram (dataset.TIME_BIN_EDGES/TIME_BIN_WEIGHTS) "
+                             "instead of flat uniform. 80.1%% of real occurrences fall in [1,6) "
+                             "beats; a flat draw over the full ~1-12 beat range spends far more "
+                             "probability on 6+ beat spans than real motifs warrant. Also widens "
+                             "the effective ceiling out to 32 beats (vs --time-max-bars' ~12-beat "
+                             "default) since frequency-weighting keeps that long tail appropriately "
+                             "rare instead of over-representing it. Ignored unless --window-unit time.")
     parser.add_argument("--resume-from", type=Path, default=None,
                         help="resume training from a PyTorch Lightning checkpoint saved by "
                              "ModelCheckpoint below (full trainer state: epoch, optimizer, "
@@ -219,17 +409,95 @@ def main():
                              "multi-hour 'stuck with zero progress' stalls (reproduced on both a "
                              "64-core Linux node and a many-core Windows laptop). Do not remove "
                              "or raise this without re-benchmarking on your own machine first.")
+    parser.add_argument("--datasets", type=str, default=None,
+                        help="override the default 9-dataset DATASETS list with a comma-separated "
+                             "subset, or a preset name: 'relevant' (bachchorales, barbershop, "
+                             "melodyhub, pop909_official_train, urmp -- drops cmad/cocopops/essen/"
+                             "bimmuda, judged least stylistically close to URPattern's classical/"
+                             "art-music repertoire), or 'polyphonic' (bachchorales, barbershop, cmad, "
+                             "pop909_official_train, urmp -- the datasets confirmed genuinely "
+                             "multi-voice in their raw form, for use with --keep-all-voices; see "
+                             "POLYPHONIC_DATASETS). Default (unset) = the full DATASETS list.")
+    parser.add_argument("--keep-all-voices", action="store_true",
+                        help="2026-10-25 mentor direction: stop reducing every window to a single "
+                             "melody-extracted voice -- keep every real (non-drum) note and its "
+                             "voice/part tag instead. Only changes anything on datasets that are "
+                             "actually polyphonic in their raw form (see POLYPHONIC_DATASETS / "
+                             "--datasets polyphonic); a no-op on single-part datasets. Voice tags "
+                             "flow through to the graph's `part`/`same_part` features for the window's "
+                             "CORE content; padding stays untagged (part=0), and the positive view's "
+                             "tags fall back to untagged too whenever its transform doesn't preserve a "
+                             "known 1:1 note correspondence (elaboration/contraction change note "
+                             "count; imeta_rhythm deliberately resamples pitch independent of position) "
+                             "-- see ContrastiveGraphDataset.__getitem__'s pos_parts logic.")
+    parser.add_argument("--diatonic-only", action="store_true",
+                        help="2026-10-26 mentor direction: restrict every pitch-altering transform "
+                             "to stay in the window's detected key. sp_pt/ci (chromatic transposition/"
+                             "inversion) are swapped for pa_tt/di (diatonic transposition/inversion, "
+                             "revived from before v27 removed them) -- these forcibly quantize every "
+                             "note to its nearest scale degree, so they're gated by the same off-scale-"
+                             "fraction check the original implementation used (DI_PA_TT_MAX_OFFSCALE_"
+                             "FRAC=0.15): on a window too chromatic for an honest diatonic transposition, "
+                             "they return None and a different transform is tried instead, same as any "
+                             "other failing transform. elaboration/contour_scale/imeta_contour/"
+                             "imeta_rhythm and the pitch jitter layer only ever touch new or already-"
+                             "altered pitch content, so their results are snapped to the nearest scale "
+                             "tone directly, with no off-scale gating. Windows with no detected key "
+                             "signature are dropped entirely at extraction time (confirmed by direct "
+                             "histogram check: key_signature is tagged on 99-100%% of measures for "
+                             "bachchorales/barbershop/pop909_official_train/urmp, ~81%% for cmad, so "
+                             "this costs negligible real data). NOTE: di/pa_tt were removed in v27 "
+                             "specifically because they made the contrastive task too easy (near-"
+                             "ceiling invariance, ~0.88-0.97) -- reviving them here is a deliberate "
+                             "trade for musical validity on polyphonic data, not a reversal of that "
+                             "finding; worth flagging to the mentor independently of this experiment.")
     args = parser.parse_args()
     torch.set_num_threads(args.num_threads)
     args.n_notes_choices = tuple(int(x) for x in args.n_notes_choices.split(","))
-    if args.window_unit == "notes":
+    args.n_notes_weights = None
+    if args.n_notes_weighted:
+        # Real URPattern note-count frequency, same order as the default
+        # n_notes_choices (2,3,4,5,6,7,8,9) -- pulled from the full histogram,
+        # not just a summary stat (see --n-notes-choices's own help text).
+        default_choices = (2, 3, 4, 5, 6, 7, 8, 9)
+        if args.n_notes_choices != default_choices:
+            parser.error("--n-notes-weighted only has hardcoded weights for the default "
+                         f"--n-notes-choices {default_choices} -- you passed {args.n_notes_choices}, "
+                         "which wouldn't line up. Drop the weighted flag or use the default choices.")
+        args.n_notes_weights = (8.0, 16.5, 25.4, 12.1, 20.4, 6.6, 3.3, 2.0)
+    args.time_bin_edges = dataset_module.TIME_BIN_EDGES if args.time_weighted else None
+    args.time_bin_weights = dataset_module.TIME_BIN_WEIGHTS if args.time_weighted else None
+    if args.time_weighted and args.window_unit != "time":
+        parser.error("--time-weighted requires --window-unit time")
+    if args.note_pad_mode == "transform_crop":
+        if args.window_unit not in ("notes", "time"):
+            parser.error("--note-pad-mode transform_crop requires --window-unit notes or time")
+        if args.note_pad_fraction <= 0:
+            parser.error("--note-pad-mode transform_crop requires --note-pad-fraction > 0 "
+                         "(there's no padding to transform otherwise)")
+    if args.datasets == "relevant":
+        args.datasets = RELEVANT_DATASETS
+    elif args.datasets == "polyphonic":
+        args.datasets = POLYPHONIC_DATASETS
+    elif args.datasets:
+        args.datasets = [d.strip() for d in args.datasets.split(",") if d.strip()]
+    else:
+        args.datasets = DATASETS
+    if args.max_songs_override:
+        args.max_songs_override = {
+            kv.split("=")[0].strip(): int(kv.split("=")[1])
+            for kv in args.max_songs_override.split(",") if kv.strip()
+        }
+    else:
+        args.max_songs_override = None
+    if args.window_unit in ("notes", "time"):
         if args.whole_piece:
-            parser.error("--window-unit notes is not supported with --whole-piece "
+            parser.error(f"--window-unit {args.window_unit} is not supported with --whole-piece "
                           "(WholePieceContrastiveDataset doesn't use extract_windows/"
-                          "extract_note_windows at all)")
+                          "extract_note_windows/extract_time_windows at all)")
         if args.pad_beats or args.pad_bars:
-            parser.error("--window-unit notes does not support --pad-beats/--pad-bars "
-                          "(see extract_note_windows's docstring)")
+            parser.error(f"--window-unit {args.window_unit} does not support --pad-beats/--pad-bars "
+                          "(see extract_note_windows's/extract_time_windows's docstrings)")
     if args.exclude_transforms:
         unknown = [n for n in args.exclude_transforms if n not in dataset_module.TRANSFORMS]
         if unknown:
@@ -241,6 +509,13 @@ def main():
         dataset_module.TRANSFORM_NAMES = list(dataset_module.TRANSFORMS.keys())
         print(f"[transforms] excluded {args.exclude_transforms} -> "
               f"{len(dataset_module.TRANSFORM_NAMES)} remaining: {dataset_module.TRANSFORM_NAMES}")
+    if args.transform_weight_table is not None:
+        if args.whole_piece:
+            parser.error("--transform-weight-table doesn't apply to --whole-piece -- "
+                         "WholePieceContrastiveDataset never sets cl_weight (no per-pair "
+                         "transform draw at that granularity), so this would silently be a "
+                         "no-op instead of erroring later. Drop one.")
+        dataset_module.load_transform_weights(args.transform_weight_table)
     if args.stride_bars is None:
         args.stride_bars = args.chunk_bars
     if args.whole_piece and (args.pad_bars is not None or args.pad_beats > 0):
@@ -248,8 +523,35 @@ def main():
     if args.whole_piece and (args.two_view or args.hard_negatives or args.register_jitter_semitones > 0):
         parser.error("--whole-piece is mutually exclusive with --two-view/--hard-negatives/"
                       "--register-jitter-semitones (WholePieceContrastiveDataset doesn't support it yet)")
+    if args.whole_piece and args.augment_intensity == "hard":
+        parser.error("--whole-piece doesn't thread --augment-intensity through to its "
+                      "_random_transform call -- would silently stay 'normal' instead of erroring "
+                      "later, so this fails loudly now instead. Add real support if a future run "
+                      "needs it.")
+    if args.whole_piece and args.keep_all_voices:
+        parser.error("--whole-piece doesn't thread --keep-all-voices through to its own "
+                      "_load/_to_data path (WholePieceContrastiveDataset discards part "
+                      "unconditionally) -- would silently stay melody-extracted instead of erroring "
+                      "later, so this fails loudly now instead. Add real support if a future run "
+                      "needs it.")
+    if args.whole_piece and args.diatonic_only:
+        parser.error("--whole-piece's _load/_random_transform calls don't thread diatonic_only "
+                      "through at all (WholePieceContrastiveDataset predates this flag) -- would "
+                      "silently stay chromatic instead of erroring later, so this fails loudly now "
+                      "instead. Add real support if a future run needs it.")
     if args.hard_neg_drop_pitch_mean and not args.hard_negatives:
         parser.error("--hard-neg-drop-pitch-mean requires --hard-negatives")
+    if args.whole_piece and args.max_songs_override:
+        parser.error("--whole-piece uses WholePieceContrastiveDataset, which doesn't accept "
+                      "max_songs_per_dataset_override -- would silently fall back to the plain "
+                      "--max-songs-per-dataset cap for every dataset instead of erroring later, "
+                      "so this fails loudly now instead.")
+    if args.whole_piece and args.pad_whole_piece:
+        parser.error("--whole-piece and --pad-whole-piece are two DIFFERENT mechanisms despite the "
+                      "similar name -- --whole-piece switches to WholePieceContrastiveDataset "
+                      "entirely (bars-based windows, no hard-negatives/note-unit-windows/keep-all-"
+                      "voices/diatonic-only); --pad-whole-piece keeps the normal per-window dataset "
+                      "but pads each window with the rest of the song. Pick one.")
     if args.whole_piece and args.loss == "barlow":
         parser.error("--whole-piece is InfoNCE-only for now -- GraphSimCLRWholePiece._step "
                       "hardcodes info_nce and doesn't check --loss, so barlow would silently "
@@ -263,7 +565,7 @@ def main():
 
     # ── dataset ───────────────────────────────────────────────────────────────
     print("Loading windows from all datasets (this takes a few minutes)…")
-    jsonl_paths = [resolve_jsonl(ds) for ds in DATASETS]
+    jsonl_paths = [resolve_jsonl(ds) for ds in args.datasets]
     if args.whole_piece:
         full_ds = WholePieceContrastiveDataset(
             jsonl_paths,
@@ -286,6 +588,21 @@ def main():
             register_jitter_max_semitones=args.register_jitter_semitones,
             window_unit=args.window_unit,
             n_notes_choices=args.n_notes_choices,
+            n_notes_weights=args.n_notes_weights,
+            note_pad_fraction=args.note_pad_fraction,
+            note_pad_mode=args.note_pad_mode,
+            time_min_beats=args.time_min_beats,
+            time_max_bars=args.time_max_bars,
+            time_min_notes=args.time_min_notes,
+            time_max_rest_fraction=args.time_max_rest_fraction,
+            time_bin_edges=args.time_bin_edges,
+            time_bin_weights=args.time_bin_weights,
+            augment_intensity=args.augment_intensity,
+            keep_all_voices=args.keep_all_voices,
+            diatonic_only=args.diatonic_only,
+            max_songs_per_dataset_override=args.max_songs_override,
+            pad_whole_piece=args.pad_whole_piece,
+            max_windows_per_song=args.max_windows_per_song,
         )
         collate_fn = contrastive_collate
 
@@ -327,7 +644,7 @@ def main():
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, **loader_kw)
 
     # ── model ─────────────────────────────────────────────────────────────────
-    backbone = load_backbone()
+    backbone = load_backbone(pretrain_dir=args.pretrain_dir, edge_k_top_override=args.edge_k_top_override)
     model_cls = GraphSimCLRWholePiece if args.whole_piece else GraphSimCLR
     if args.no_proj_head and args.backbone_lr_scale == 0.0:
         parser.error("--no-proj-head with --backbone-lr-scale 0.0 leaves nothing to train")

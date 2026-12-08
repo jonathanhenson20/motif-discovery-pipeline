@@ -1,0 +1,13 @@
+{
+  "identity": 1.5,
+  "sp_pt": 1.3971,
+  "ci": 1.4242,
+  "r": 1.3954,
+  "rt_aug": 0.6818,
+  "rt_dim": 0.5,
+  "elaboration": 1.1364,
+  "contraction": 1.3867,
+  "contour_scale": 1.4585,
+  "imeta_contour": 1.4036,
+  "imeta_rhythm": 1.3218
+}

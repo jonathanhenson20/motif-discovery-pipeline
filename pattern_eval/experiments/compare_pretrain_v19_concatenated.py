@@ -9,17 +9,20 @@ full_report_header hardcoding bug fixed 2026-07-28). This runs both
 checkpoints for real, with the corrected ckpt_label, on the same 2 pieces
 used for the plain-windowed and split-by-part comparisons.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 import os
 from urpattern_eval import load_model, load_pool
 from urpattern_eval_concatenated import run_window_level
 
-CFG = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/config.yaml"
-PRETRAIN_CKPT = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/epoch27-step73927-val_loss2.5640.ckpt"
-V19_CKPT = "/home/jhenson3/contrastive/runs/40songs_1bar_v19/backbone_finetuned.ckpt"
-OUT_BASE = "/home/jhenson3/analysis_out/pattern_recognition/contrastive/pretrain_vs_v19_polyphonic/urpattern_eval_concatenated"
+CFG = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/config.yaml")
+PRETRAIN_CKPT = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/epoch27-step73927-val_loss2.5640.ckpt")
+V19_CKPT = _P.run_path("40songs_1bar_v19/backbone_finetuned.ckpt")
+OUT_BASE = _os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/contrastive/pretrain_vs_v19_polyphonic/urpattern_eval_concatenated")
 
 PIECES = ["Bach-Invention1", "Bach-Invention11"]
 

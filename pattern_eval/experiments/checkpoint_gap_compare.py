@@ -18,6 +18,10 @@ Usage:
         --pieces Bach-CelloSuite1-3Courante,Debussy-Syrinx \
         --out-dir ~/analysis_out/pattern_recognition/multiscale_sweep
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import os
 import sys
 import csv
@@ -35,7 +39,7 @@ def main():
                      help="comma-separated name:path pairs, e.g. v9:/path/to/v9.ckpt,v12:/path/to/v12.ckpt")
     ap.add_argument("--pieces", default=",".join(DEFAULT_PIECES))
     ap.add_argument("--pad-beats", type=float, default=4.0)
-    ap.add_argument("--out-dir", default=os.path.expanduser("~/analysis_out/pattern_recognition/multiscale_sweep"))
+    ap.add_argument("--out-dir", default=_os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/multiscale_sweep"))
     args = ap.parse_args()
 
     ckpts = []

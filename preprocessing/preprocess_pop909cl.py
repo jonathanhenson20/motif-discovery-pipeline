@@ -41,6 +41,10 @@ Usage:
         --dataset_dir /scratch/jhenson3/datasets/POP909-CL-Dataset/POP909_processed \
         --output_file /scratch/jhenson3/datasets/pop909cl_processed.jsonl
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -49,7 +53,7 @@ import argparse
 import numpy as np
 import miditoolkit
 
-sys.path.insert(0, os.path.expanduser("~/preprocessing"))
+sys.path.insert(0, _P.PREPROCESS_CODE)
 from key_utils import key_to_number
 
 

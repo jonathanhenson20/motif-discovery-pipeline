@@ -23,6 +23,10 @@ miditoolkit, not a raw note list, so there is no way to skip the file
 round-trip without reimplementing CP's bar/position binning from scratch.
 """
 from __future__ import annotations
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -39,7 +43,7 @@ from torch.utils.data import Dataset
 # ---- patched for local use (see README.md at the bundle root, once bundled) ----
 TRAIN_ROOT = os.environ.get("TRAIN_ROOT") or str(Path(__file__).resolve().parent)
 _CODE_DIR = str(Path(TRAIN_ROOT) / "code") if (Path(TRAIN_ROOT) / "code").exists() else str(Path(__file__).resolve().parent)
-M2BERT_DIR = os.environ.get("M2BERT_DIR") or "/scratch/jhenson3/baselines/M2BERT-main"
+M2BERT_DIR = os.environ.get("M2BERT_DIR") or _os.path.join(_P.BASELINES_DIR, "M2BERT-main")
 for p in [_CODE_DIR, M2BERT_DIR]:
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -116,12 +120,19 @@ class ContrastiveCPDataset(Dataset):
         window_unit: str = "bars",
         n_notes_choices: Tuple[int, ...] = (3, 4, 5, 6, 7),
         time_sig: str = "4/4",
+        time_min_beats: float = 1.0,
+        time_max_bars: float = 3.0,
+        time_min_notes: int = 2,
+        time_max_rest_fraction: float = 0.5,
+        keep_all_voices: bool = False,
+        diatonic_only: bool = False,
     ):
-        if window_unit not in ("bars", "notes"):
-            raise ValueError(f"window_unit must be 'bars' or 'notes', got {window_unit!r}")
+        if window_unit not in ("bars", "notes", "time"):
+            raise ValueError(f"window_unit must be 'bars', 'notes', or 'time', got {window_unit!r}")
         if stride_bars is None:
             stride_bars = chunk_bars
         self.time_sig = time_sig
+        self.diatonic_only = diatonic_only
         self.epoch = 0
         self.transform_counts: collections.Counter = collections.Counter()
         self.cp = _load_cp()
@@ -136,10 +147,19 @@ class ContrastiveCPDataset(Dataset):
             if window_unit == "notes":
                 wins = D.extract_note_windows(path, n_notes_choices=n_notes_choices,
                                               dataset_name=ds_name, max_songs=max_songs_per_dataset,
-                                              seed=seed + ds_idx)
+                                              seed=seed + ds_idx, keep_all_voices=keep_all_voices,
+                                              diatonic_only=diatonic_only)
+            elif window_unit == "time":
+                wins = D.extract_time_windows(path, min_beats=time_min_beats,
+                                              max_bars=time_max_bars, min_notes=time_min_notes,
+                                              max_rest_fraction=time_max_rest_fraction,
+                                              dataset_name=ds_name, max_songs=max_songs_per_dataset,
+                                              seed=seed + ds_idx, keep_all_voices=keep_all_voices,
+                                              diatonic_only=diatonic_only)
             else:
                 wins = D.extract_windows(path, chunk_bars, stride_bars, max_rest_fraction,
-                                         dataset_name=ds_name, max_songs=max_songs_per_dataset)
+                                         dataset_name=ds_name, max_songs=max_songs_per_dataset,
+                                         keep_all_voices=keep_all_voices, diatonic_only=diatonic_only)
             self.windows.extend(wins)
             print(f"  {ds_name}: {len(wins)} windows")
         print(f"[m2bert dataset] total: {len(self.windows)} windows")
@@ -155,13 +175,17 @@ class ContrastiveCPDataset(Dataset):
         self.epoch = epoch
 
     def __getitem__(self, idx: int):
-        pat, pad_notes, bar_beats, key_sig, song_id = self.windows[idx]
+        # dataset.py's extract_windows/extract_note_windows return a 6th
+        # core_parts element since 2026-10-25 ("keep all tracks"); M2BERT/
+        # MoEmb's own tokenizer doesn't take a voice/part feature at all, so
+        # it's discarded here same as pad_notes' part already was.
+        pat, pad_notes, bar_beats, key_sig, song_id, _core_parts = self.windows[idx]
         epoch_salt = self.epoch * 10_000_019
 
         anchor_pat = pat
         pos_pat, tname = D._random_transform(pat, key_sig, seed=idx + epoch_salt,
                                              counts=self.transform_counts, return_name=True,
-                                             bar_beats=bar_beats)
+                                             bar_beats=bar_beats, diatonic_only=self.diatonic_only)
         corr_code = 0
         if tname is not None and tname not in D.NO_CORR_TRANSFORMS and len(pos_pat) == len(pat):
             corr_code = 2 if tname == "r" else 1

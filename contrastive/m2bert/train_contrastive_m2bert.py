@@ -13,6 +13,10 @@ Usage:
     python train_contrastive_m2bert.py --epochs 25 --batch-size 32
 """
 from __future__ import annotations
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import argparse
 import os
@@ -27,11 +31,11 @@ from torch.utils.data import DataLoader, random_split
 
 # ---- patched for local use (see README.md at the bundle root, once bundled) ----
 TRAIN_ROOT = os.environ.get("TRAIN_ROOT") or str(Path(__file__).resolve().parent)
-RAMODEL = os.environ.get("RAMODEL_DIR") or "/home/jhenson3/RAModel"
-M2BERT_DIR = os.environ.get("M2BERT_DIR") or "/scratch/jhenson3/baselines/M2BERT-main"
-RHYTHM_CODE   = os.environ.get("RHYTHM_CODE_DIR") or "/home/jhenson3/transformations/rhythm_transformations/connor_contribution/code"
-PITCH_CODE    = os.environ.get("PITCH_CODE_DIR") or "/home/jhenson3/transformations/pitch_transformations/pitch_transformations"
-COMBINED_CODE = os.environ.get("COMBINED_CODE_DIR") or "/home/jhenson3/transformations/combined_transformations/code"
+RAMODEL = os.environ.get("RAMODEL_DIR") or _P.RAMODEL_DIR
+M2BERT_DIR = os.environ.get("M2BERT_DIR") or _os.path.join(_P.BASELINES_DIR, "M2BERT-main")
+RHYTHM_CODE   = os.environ.get("RHYTHM_CODE_DIR") or _P.RHYTHM_CODE
+PITCH_CODE    = os.environ.get("PITCH_CODE_DIR") or _P.PITCH_CODE
+COMBINED_CODE = os.environ.get("COMBINED_CODE_DIR") or _P.COMBINED_CODE
 for p in [str(TRAIN_ROOT), RAMODEL, M2BERT_DIR, RHYTHM_CODE, PITCH_CODE, COMBINED_CODE]:
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -40,10 +44,13 @@ for p in [str(TRAIN_ROOT), RAMODEL, M2BERT_DIR, RHYTHM_CODE, PITCH_CODE, COMBINE
 import m2bert_dataset as MD
 from m2bert_module import M2BERTSimCLR
 
-CKPT_PATH = os.environ.get("M2BERT_CKPT") or "/scratch/jhenson3/baselines/m2bert_ckpt/model_best.ckpt"
-JSONL_DIR = os.environ.get("M2BERT_JSONL_DIR") or "/scratch/jhenson3/datasets/processed_jsonl_files"
+CKPT_PATH = os.environ.get("M2BERT_CKPT") or _os.path.join(_P.BASELINES_DIR, "m2bert_ckpt/model_best.ckpt")
+JSONL_DIR = os.environ.get("M2BERT_JSONL_DIR") or _os.path.join(_P.DATA_ROOT, "processed_jsonl_files")
 DATASETS  = ["bachchorales", "barbershop", "bimmuda", "cmad", "cocopops",
              "essen", "melodyhub", "pop909_official_train", "urmp"]
+# see train_contrastive.py's identical constant/comment -- the subset that's
+# genuinely polyphonic in its raw (pre-melody-extraction) form.
+POLYPHONIC_DATASETS = ["bachchorales", "barbershop", "cmad", "pop909_official_train", "urmp"]
 
 
 def resolve_jsonl(ds: str) -> Path:
@@ -57,13 +64,27 @@ def resolve_jsonl(ds: str) -> Path:
 def load_backbone(e2w, w2e):
     from M2BERT.model import MidiModernBERT
     from transformers import AutoConfig
-    c = AutoConfig.from_pretrained(str(Path(TRAIN_ROOT) / "modernbert_config"))
+    # 2026-11-13: TRAIN_ROOT/modernbert_config was a Windows-laptop-bundle-
+    # specific workaround (HF's hub-cache format stores config files as
+    # symlinks, which Windows tar can't recreate) for a directory that does
+    # not exist on the cluster -- confirmed train_contrastive_m2bert_timewin/
+    # allvoices (jobs 31542535/31542536) both crashed immediately on this.
+    # baseline_m2bert.py and train_contrastive_moemb.py's load_backbone()
+    # already fetch this same identifier directly and work fine on the
+    # cluster -- switched to match (see train_contrastive_moemb.py's own
+    # comment on this exact discrepancy).
+    c = AutoConfig.from_pretrained("answerdotai/ModernBERT-base")
     c.vocab_size = 10
     c.max_position_embeddings = 1024
     c.num_hidden_layers = 12
     c.attention_dropout = 0.1
     c.mlp_dropout = 0.1
     c.pad_token_id = -1
+    # 2026-11-17: disable ModernBERT's auto torch.compile -- the only usable
+    # preempt GPU is a P100 (CC 6.0), and Triton needs CC>=7.0, so
+    # cl_m2b_av (job 31545391) crashed in its first sanity-check step.
+    # Eager mode gives identical results, just without the compile speedup.
+    c.reference_compile = False
     m = MidiModernBERT(bertConfig=c, e2w=e2w, w2e=w2e)
     ckpt = torch.load(CKPT_PATH, map_location="cpu")
     missing, unexpected = m.load_state_dict(ckpt["state_dict"], strict=False)
@@ -73,10 +94,29 @@ def load_backbone(e2w, w2e):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out-dir", type=Path, default=Path.home() / "contrastive/runs_m2bert")
+    parser.add_argument("--out-dir", type=Path, default=Path(_P.CL_HOME) / "runs_m2bert")
     parser.add_argument("--chunk-bars", type=int, default=1)
-    parser.add_argument("--window-unit", choices=["bars", "notes"], default="bars")
+    parser.add_argument("--window-unit", choices=["bars", "notes", "time"], default="bars")
     parser.add_argument("--n-notes-choices", type=str, default="3,4,5,6,7")
+    parser.add_argument("--time-min-beats", type=float, default=1.0,
+                        help="Ignored unless --window-unit time.")
+    parser.add_argument("--time-max-bars", type=float, default=3.0,
+                        help="Ignored unless --window-unit time.")
+    parser.add_argument("--time-min-notes", type=int, default=2,
+                        help="Ignored unless --window-unit time.")
+    parser.add_argument("--time-max-rest-fraction", type=float, default=0.5,
+                        help="Ignored unless --window-unit time.")
+    parser.add_argument("--datasets", type=str, default=None,
+                        help="'polyphonic' for POLYPHONIC_DATASETS, or a comma-separated list. "
+                             "Default (unset) = the full DATASETS list.")
+    parser.add_argument("--keep-all-voices", action="store_true",
+                        help="see dataset.py's extract_windows/extract_note_windows/"
+                             "extract_time_windows keep_all_voices param -- a no-op on "
+                             "single-part datasets, meaningful only on POLYPHONIC_DATASETS.")
+    parser.add_argument("--diatonic-only", action="store_true",
+                        help="restrict sp_pt/ci/elaboration/contraction/contour_scale/"
+                             "imeta_contour to their diatonic variant (see dataset.py's "
+                             "TRANSFORMS diatonic_only branches).")
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--epochs", type=int, default=25)
     parser.add_argument("--lr", type=float, default=1e-4)
@@ -107,12 +147,18 @@ def main():
     args = parser.parse_args()
     torch.set_num_threads(args.num_threads)
     args.n_notes_choices = tuple(int(x) for x in args.n_notes_choices.split(","))
+    if args.datasets == "polyphonic":
+        args.datasets = POLYPHONIC_DATASETS
+    elif args.datasets:
+        args.datasets = [d.strip() for d in args.datasets.split(",") if d.strip()]
+    else:
+        args.datasets = DATASETS
 
     pl.seed_everything(args.seed)
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     print("Loading windows from all datasets (this takes a few minutes)…")
-    jsonl_paths = [resolve_jsonl(ds) for ds in DATASETS]
+    jsonl_paths = [resolve_jsonl(ds) for ds in args.datasets]
     full_ds = MD.ContrastiveCPDataset(
         jsonl_paths,
         chunk_bars=args.chunk_bars,
@@ -120,6 +166,12 @@ def main():
         seed=args.seed,
         window_unit=args.window_unit,
         n_notes_choices=args.n_notes_choices,
+        time_min_beats=args.time_min_beats,
+        time_max_bars=args.time_max_bars,
+        time_min_notes=args.time_min_notes,
+        time_max_rest_fraction=args.time_max_rest_fraction,
+        keep_all_voices=args.keep_all_voices,
+        diatonic_only=args.diatonic_only,
     )
 
     n_val = max(1, int(len(full_ds) * args.val_frac))
@@ -149,6 +201,7 @@ def main():
                         # silently shows 0.0000 (cosmetic only; save_top_k ranking is unaffected).
                         filename="epoch{epoch:02d}-val_loss{val/loss:.4f}",
                         monitor="val/loss", mode="min", save_top_k=3,
+                        save_weights_only=True,
                         auto_insert_metric_name=False),
         LearningRateMonitor(logging_interval="epoch"),
     ]
@@ -158,6 +211,7 @@ def main():
             filename="periodic-epoch{epoch:02d}",
             every_n_epochs=args.save_every_n_epochs,
             save_top_k=-1,
+            save_weights_only=True,
             auto_insert_metric_name=False,
         ))
     logger = TensorBoardLogger(save_dir=str(args.out_dir), name="tb_logs")

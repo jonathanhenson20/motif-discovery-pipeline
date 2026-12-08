@@ -39,6 +39,10 @@ Usage:
         --pieces Bach-Invention1,Bach-CelloSuite1-3Courante,Mozart-K465-SQ19-1 \
         --out-dir ~/analysis_out/pattern_recognition/multiscale_sweep
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import os
 import sys
 import csv
@@ -251,7 +255,7 @@ def main():
     ap.add_argument("--min-overlap-frac", type=float, default=0.5,
                      help="fraction of an occurrence's own span that must land inside a "
                           "true_motif_runs segment for it to be scored as that motif")
-    ap.add_argument("--out-dir", default=os.path.expanduser("~/analysis_out/pattern_recognition/multiscale_sweep"))
+    ap.add_argument("--out-dir", default=_os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/multiscale_sweep"))
     args = ap.parse_args()
 
     pieces = [p.strip() for p in args.pieces.split(",") if p.strip()]

@@ -16,11 +16,14 @@ Numbers to beat (26-piece qualifying set):
   diagonal tracing (Stage A)   Est 0.450 / Occ 0.263 / 3L 0.129, 20/26
   VMO                          Est 0.510 / Occ 0.136 / 3L 0.133, 21/26
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, json, time
 import numpy as np
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 import torch
 from torch_geometric.data import Batch
 
@@ -30,12 +33,12 @@ from local_alignment import smith_waterman, interval_score_matrix, alignments_to
 from qualifying_pieces import QUALIFYING_26
 import mir_eval.pattern as mp
 
-TISMIR     = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt"
-TISMIR_CFG = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/config.yaml"
-V24 = "/home/jhenson3/contrastive/runs/40songs_1bar_v24_tismir_cpu/backbone_finetuned.ckpt"
-V25 = "/home/jhenson3/contrastive/runs/40songs_1bar_v25_noteloss_cpu/backbone_finetuned.ckpt"
-V26 = "/home/jhenson3/contrastive/runs/v26/backbone_finetuned.ckpt"       # note-count windows (3-7 notes), new augmentation pool
-V27 = "/home/jhenson3/contrastive/runs/v27/backbone_finetuned.ckpt"       # 1-bar windows (v25 recipe), new augmentation pool
+TISMIR     = _os.path.join(_P.PRETRAIN_SCRATCH, "4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt")
+TISMIR_CFG = _os.path.join(_P.PRETRAIN_SCRATCH, "4bar-2beat-rhythm-pitch-top20/config.yaml")
+V24 = _P.run_path("40songs_1bar_v24_tismir_cpu/backbone_finetuned.ckpt")
+V25 = _P.run_path("40songs_1bar_v25_noteloss_cpu/backbone_finetuned.ckpt")
+V26 = _P.run_path("v26/backbone_finetuned.ckpt")       # note-count windows (3-7 notes), new augmentation pool
+V27 = _P.run_path("v27/backbone_finetuned.ckpt")       # 1-bar windows (v25 recipe), new augmentation pool
 _KNOWN = {
     "tismir": (TISMIR, TISMIR_CFG),
     "v24":    (V24, TISMIR_CFG),
@@ -134,9 +137,10 @@ def interval_sim(ids, lookup):
 def score(ref, est):
     if not ref or not est:
         return None
-    return (mp.establishment_FPR(ref, est)[0],
-            mp.occurrence_FPR(ref, est)[0],
-            mp.three_layer_FPR(ref, est)[0])
+    est_f, est_p, est_r = mp.establishment_FPR(ref, est)
+    occ_f, occ_p, occ_r = mp.occurrence_FPR(ref, est)
+    tl_f, tl_p, tl_r = mp.three_layer_FPR(ref, est)
+    return (est_f, occ_f, tl_f, est_p, est_r, occ_p, occ_r, tl_p, tl_r)
 
 
 def main():
@@ -197,12 +201,15 @@ def main():
                 if acc:
                     a = np.mean(acc, axis=0)
                     nz = sum(1 for x in acc if x[1] > 0)
-                    results[key] = dict(est=a[0], occ=a[1], tl=a[2], nonzero=nz,
+                    results[key] = dict(est=a[0], occ=a[1], tl=a[2],
+                                        est_p=a[3], est_r=a[4], occ_p=a[5], occ_r=a[6],
+                                        tl_p=a[7], tl_r=a[8], nonzero=nz,
                                         n=len(acc), mean_patterns=float(np.mean(npat)))
                     checkpoint_results()
-                    print("  %-28s Est=%.3f Occ=%.3f 3L=%.3f  Occ>0 %d/%d  pats=%.0f  (%.0fs)"
-                          % (key, a[0], a[1], a[2], nz, len(acc), np.mean(npat),
-                             time.time() - t0), flush=True)
+                    print("  %-28s Est=%.3f(P=%.3f R=%.3f) Occ=%.3f(P=%.3f R=%.3f) 3L=%.3f(P=%.3f R=%.3f)"
+                          "  Occ>0 %d/%d  pats=%.0f  (%.0fs)"
+                          % (key, a[0], a[3], a[4], a[1], a[5], a[6], a[2], a[7], a[8],
+                             nz, len(acc), np.mean(npat), time.time() - t0), flush=True)
     elif "zhu" in MODES:
         print("zhu: all %d configs already done, skipping entirely" % len(zhu_keys), flush=True)
 
@@ -259,21 +266,29 @@ def main():
                         if acc:
                             a = np.mean(acc, axis=0)
                             nz = sum(1 for x in acc if x[1] > 0)
-                            results[key] = dict(est=a[0], occ=a[1], tl=a[2], nonzero=nz,
+                            results[key] = dict(est=a[0], occ=a[1], tl=a[2],
+                                                est_p=a[3], est_r=a[4], occ_p=a[5], occ_r=a[6],
+                                                tl_p=a[7], tl_r=a[8], nonzero=nz,
                                                 n=len(acc), mean_patterns=float(np.mean(npat)))
                             checkpoint_results()
-                            print("  %-36s Est=%.3f Occ=%.3f 3L=%.3f  Occ>0 %d/%d  pats=%.0f  (%.0fs)"
-                                  % (key, a[0], a[1], a[2], nz, len(acc), np.mean(npat),
-                                     time.time() - t0), flush=True)
+                            print("  %-36s Est=%.3f(P=%.3f R=%.3f) Occ=%.3f(P=%.3f R=%.3f) 3L=%.3f(P=%.3f R=%.3f)"
+                                  "  Occ>0 %d/%d  pats=%.0f  (%.0fs)"
+                                  % (key, a[0], a[3], a[4], a[1], a[5], a[6], a[2], a[7], a[8],
+                                     nz, len(acc), np.mean(npat), time.time() - t0), flush=True)
 
     print("\n" + "=" * 90)
     print("SUMMARY  (ours 5-note: Est 0.776 Occ 0.344 3L 0.354 24/26 | diag best (v25) 0.250 | VMO 0.136)")
     print("=" * 90)
-    print("%-36s %6s %6s %6s %8s %6s" % ("config", "Est", "Occ", "3L", "Occ>0", "pats"))
+    print("%-36s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %6s" %
+          ("config", "Est-P", "Est-R", "Est-F", "Occ-P", "Occ-R", "Occ-F", "3L-P", "3L-R", "3L-F", "Occ>0", "pats"))
     for k in sorted(results, key=lambda x: -results[x]["occ"])[:30]:
         r = results[k]
-        print("%-36s %6.3f %6.3f %6.3f  %3d/%-3d %6.0f"
-              % (k, r["est"], r["occ"], r["tl"], r["nonzero"], r["n"], r["mean_patterns"]))
+        nan = float("nan")
+        print("%-36s %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f  %3d/%-3d %6.0f"
+              % (k, r.get("est_p", nan), r.get("est_r", nan), r["est"],
+                 r.get("occ_p", nan), r.get("occ_r", nan), r["occ"],
+                 r.get("tl_p", nan), r.get("tl_r", nan), r["tl"],
+                 r["nonzero"], r["n"], r["mean_patterns"]))
 
     checkpoint_results()  # `out` already resolved at the top of main()
     print("\nwrote " + out)

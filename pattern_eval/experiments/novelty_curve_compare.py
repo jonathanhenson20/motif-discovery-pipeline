@@ -26,13 +26,16 @@ Numbers to beat (26-piece qualifying set):
   diagonal tracing, best (v27) Est ~0.47 / Occ 0.271 / 3L 0.133, 23/26
   VMO                          Est 0.510 / Occ 0.136 / 3L 0.133, 21/26
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, json, time
 from collections import defaultdict
 import numpy as np
 from scipy.signal import find_peaks
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 import torch
 # PyTorch's CPU default (one thread per core) causes catastrophic
 # thread-synchronization overhead for workloads this small (whole-piece
@@ -51,12 +54,12 @@ from urpattern_novelty_segment import checkerboard_kernel, novelty_curve
 from qualifying_pieces import QUALIFYING_26
 import mir_eval.pattern as mp
 
-TISMIR     = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt"
-TISMIR_CFG = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/config.yaml"
-V24 = "/home/jhenson3/contrastive/runs/40songs_1bar_v24_tismir_cpu/backbone_finetuned.ckpt"
-V25 = "/home/jhenson3/contrastive/runs/40songs_1bar_v25_noteloss_cpu/backbone_finetuned.ckpt"
-V26 = "/home/jhenson3/contrastive/runs/v26/backbone_finetuned.ckpt"
-V27 = "/home/jhenson3/contrastive/runs/v27/backbone_finetuned.ckpt"
+TISMIR     = _os.path.join(_P.PRETRAIN_SCRATCH, "4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt")
+TISMIR_CFG = _os.path.join(_P.PRETRAIN_SCRATCH, "4bar-2beat-rhythm-pitch-top20/config.yaml")
+V24 = _P.run_path("40songs_1bar_v24_tismir_cpu/backbone_finetuned.ckpt")
+V25 = _P.run_path("40songs_1bar_v25_noteloss_cpu/backbone_finetuned.ckpt")
+V26 = _P.run_path("v26/backbone_finetuned.ckpt")
+V27 = _P.run_path("v27/backbone_finetuned.ckpt")
 _KNOWN = {
     "tismir": (TISMIR, TISMIR_CFG),
     "v24":    (V24, TISMIR_CFG),

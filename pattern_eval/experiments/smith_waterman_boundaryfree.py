@@ -27,8 +27,12 @@ voice 1's), since a real match can span voices (e.g. imitative entries),
 which per-window Smith-Waterman with all-parts-pooling could never find and
 per-voice-only self-alignment would also miss.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
+# (repo code folders are on sys.path via paths.add_code_paths())
 from collections import defaultdict
 import numpy as np
 
@@ -344,7 +348,7 @@ def run_piece(piece_name, mismatch=-1, gap=-1, max_len=8, tag="", report_path=No
         print(f"  report written -> {report_path}")
 
 
-REPORT_DIR = "/home/jhenson3/analysis_out/pattern_recognition/contrastive/contrastive_dpitch_v19/urpattern_eval_concatenated"
+REPORT_DIR = _os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/contrastive/contrastive_dpitch_v19/urpattern_eval_concatenated")
 
 if __name__ == "__main__":
     import os

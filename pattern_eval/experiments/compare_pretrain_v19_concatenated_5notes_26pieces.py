@@ -11,17 +11,20 @@ same window size already exists (window_size_sweep/5notes), so this is a
 direct before/after comparison of switching from blended to concatenated
 voice handling, not a new, incomparable data point.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 import os
 from urpattern_eval import load_model, load_pool
 from urpattern_eval_concatenated import run_window_level
 
-CFG = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/config.yaml"
-PRETRAIN_CKPT = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/epoch27-step73927-val_loss2.5640.ckpt"
-V19_CKPT = "/home/jhenson3/contrastive/runs/40songs_1bar_v19/backbone_finetuned.ckpt"
-OUT_BASE = "/scratch/jhenson3/analysis_out/pattern_recognition/window_size_sweep/5notes_concatenated"
+CFG = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/config.yaml")
+PRETRAIN_CKPT = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/epoch27-step73927-val_loss2.5640.ckpt")
+V19_CKPT = _P.run_path("40songs_1bar_v19/backbone_finetuned.ckpt")
+OUT_BASE = _os.path.join(_P.ANALYSIS_OUT, "pattern_recognition/window_size_sweep/5notes_concatenated")
 
 PIECES = [
     "Bach-CelloSuite1-3Courante", "Bach-Invention1", "Bach-Invention11", "Bach-wtc2f02",

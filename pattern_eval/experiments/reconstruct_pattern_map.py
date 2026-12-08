@@ -26,6 +26,10 @@ Usage:
         --piece Bach-Invention1 --out .../Bach-Invention1_reconstructed_1bar.png
     python reconstruct_pattern_map.py --report ... --piece ... --out ..._RAWCLUSTERS.png --raw-clusters
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import os
 import json
 import argparse
@@ -36,7 +40,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 
-URPATTERN_BASE = "/scratch/jhenson3/datasets/URPattern-Dataset/Annotated"
+URPATTERN_BASE = _os.path.join(_P.DATA_ROOT, "URPattern-Dataset/Annotated")
 
 
 def load_measures(piece_name):

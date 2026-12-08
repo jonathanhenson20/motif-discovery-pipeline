@@ -19,12 +19,15 @@ Variants:
   merge_runs_part as above but never merge across an OrigPart (voice) boundary
   merge_gap1      as merge_runs but tolerates a single differing window inside a run
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, re, json, glob
 from collections import defaultdict
 import numpy as np
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 from urpattern_eval import (
     load_piece, load_annotations, _note_lookup, true_patterns_for_mir_eval,
     make_beat_windows_meter_aware,
@@ -35,8 +38,7 @@ from urpattern_eval_concatenated import (
 from qualifying_pieces import QUALIFYING_26
 import mir_eval.pattern as mp
 
-REPORT_DIR = ("/scratch/jhenson3/analysis_out/pattern_recognition/"
-              "clustering_algorithm_comparison_26pieces/fixed")
+REPORT_DIR = _os.path.join(_P.ANALYSIS_OUT, "pattern_recognition/clustering_algorithm_comparison_26pieces/fixed")
 CKPT = os.environ.get("MERGE_CKPT", "pretrain")
 BEAT_LEN, MIN_NOTES = 1.0, 1
 

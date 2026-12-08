@@ -27,16 +27,20 @@ Symbol representations (a baseline's whole character sits here):
 Baseline to beat: our 5-note fixed windows, Est 0.776 / Occ 0.344 / 3L 0.354,
 24/26 pieces non-zero.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, json, time
 import numpy as np
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 from urpattern_eval import (
     load_piece, _note_lookup, true_patterns_for_mir_eval,
 )
 from urpattern_eval_concatenated import concatenate_parts
 from qualifying_pieces import QUALIFYING_26
+from pattern_dump import PatternDump
 import mir_eval.pattern as mp
 import vmo.analysis as va
 from vmo.VMO.oracle import build_oracle
@@ -102,9 +106,10 @@ def patterns_from_oracle(pattern_list, midi_idx, lookup):
 def score(ref, est):
     if not ref or not est:
         return None
-    return (mp.establishment_FPR(ref, est)[0],
-            mp.occurrence_FPR(ref, est)[0],
-            mp.three_layer_FPR(ref, est)[0])
+    est_f, est_p, est_r = mp.establishment_FPR(ref, est)
+    occ_f, occ_p, occ_r = mp.occurrence_FPR(ref, est)
+    tl_f, tl_p, tl_r = mp.three_layer_FPR(ref, est)
+    return (est_f, occ_f, tl_f, est_p, est_r, occ_p, occ_r, tl_p, tl_r)
 
 
 def main():
@@ -121,6 +126,8 @@ def main():
             print(f"  !!! {p}: {type(e).__name__}: {e}", flush=True)
 
     results = {}
+    DUMP_KEY = os.environ.get('VMO_DUMP_KEY', 'vmo|contour|lower3')   # best config by Occ
+    dump = PatternDump(os.environ.get('VMO_OUT_DIR'), 'vmo')
     for rep in REPRS:
         for lower in LOWERS:
             key = f"vmo|{rep}|lower{lower}"
@@ -133,6 +140,8 @@ def main():
                     plist = va.find_repeated_patterns(oracle, lower=lower)
                     est = patterns_from_oracle(plist, midi_idx, lookup)
                     npat.append(len(est))
+                    if key == DUMP_KEY:
+                        dump.add(p, est)
                     s = score(ref, est)
                     if s:
                         acc.append(s)
@@ -141,19 +150,27 @@ def main():
             if acc:
                 a = np.mean(acc, axis=0)
                 nz = sum(1 for x in acc if x[1] > 0)
-                results[key] = dict(est=a[0], occ=a[1], tl=a[2], nonzero=nz,
+                results[key] = dict(est=a[0], occ=a[1], tl=a[2],
+                                    est_p=a[3], est_r=a[4], occ_p=a[5], occ_r=a[6],
+                                    tl_p=a[7], tl_r=a[8], nonzero=nz,
                                     n=len(acc), mean_patterns=float(np.mean(npat)))
-                print(f"  {key:26s} Est={a[0]:.3f} Occ={a[1]:.3f} 3L={a[2]:.3f}"
+                print(f"  {key:26s} Est={a[0]:.3f}(P={a[3]:.3f} R={a[4]:.3f}) "
+                      f"Occ={a[1]:.3f}(P={a[5]:.3f} R={a[6]:.3f}) "
+                      f"3L={a[2]:.3f}(P={a[7]:.3f} R={a[8]:.3f})"
                       f"  Occ>0 {nz}/{len(acc)}  pats/piece={np.mean(npat):.0f}"
                       f"  ({time.time()-t0:.0f}s)", flush=True)
 
     print(f"\n{'='*80}\nSUMMARY   (ours: 5-note windows Est 0.776 Occ 0.344 3L 0.354, 24/26)\n{'='*80}")
-    print(f"{'config':28s} {'Est':>6} {'Occ':>6} {'3L':>6} {'Occ>0':>7} {'pats':>6}")
-    for k in sorted(results, key=lambda x: -results[x]["occ"]):
+    print(f"{'config':28s} {'Est-P':>6} {'Est-R':>6} {'Est-F':>6} {'Occ-P':>6} {'Occ-R':>6} {'Occ-F':>6} "
+          f"{'3L-P':>6} {'3L-R':>6} {'3L-F':>6} {'Occ>0':>7} {'pats':>6}")
+    for k in sorted(results, key=lambda x: -results[x]["occ"])[:30]:
         r = results[k]
-        print(f"{k:28s} {r['est']:6.3f} {r['occ']:6.3f} {r['tl']:6.3f}"
+        print(f"{k:28s} {r['est_p']:6.3f} {r['est_r']:6.3f} {r['est']:6.3f} "
+              f"{r['occ_p']:6.3f} {r['occ_r']:6.3f} {r['occ']:6.3f} "
+              f"{r['tl_p']:6.3f} {r['tl_r']:6.3f} {r['tl']:6.3f}"
               f"  {r['nonzero']:3d}/{r['n']:-3d} {r['mean_patterns']:6.0f}")
 
+    dump.save()
     out = os.path.join(os.environ.get("VMO_OUT_DIR", os.getcwd()), "baseline_vmo.json")
     json.dump(results, open(out, "w"), indent=2)
     print(f"\nwrote {out}")

@@ -28,13 +28,17 @@ documented fallback and affects only how spellings/inversions align.
 Baseline to beat: ours at 5-note windows, Est 0.776 / Occ 0.344 / 3L 0.354,
 24/26 pieces non-zero. VMO baseline: Occ 0.136.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, json, time
 import numpy as np
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 from urpattern_eval import load_piece, _note_lookup, true_patterns_for_mir_eval
 from qualifying_pieces import QUALIFYING_26
+from pattern_dump import PatternDump
 import mir_eval.pattern as mp
 
 MIN_MTP_POINTS = int(os.environ.get("SIA_MIN_POINTS", "3"))
@@ -44,6 +48,7 @@ MIN_MTP_POINTS = int(os.environ.get("SIA_MIN_POINTS", "3"))
 # restoring the ordering Meredith reports. Runtime cost was 2s -> 4s.
 MAX_MTPS       = int(os.environ.get("SIA_MAX_MTPS", "0"))
 VARIANTS       = os.environ.get("SIA_VARIANTS", "plain,segment,bb").split(",")
+DUMP_VARIANT   = os.environ.get("SIA_DUMP_VARIANT", "bb")   # which output variant to save for the maps
 TIME_SCALE     = 1000
 
 
@@ -150,13 +155,15 @@ def occurrences(t, D, variant):
 def score(ref, est):
     if not ref or not est:
         return None
-    return (mp.establishment_FPR(ref, est)[0],
-            mp.occurrence_FPR(ref, est)[0],
-            mp.three_layer_FPR(ref, est)[0])
+    est_f, est_p, est_r = mp.establishment_FPR(ref, est)
+    occ_f, occ_p, occ_r = mp.occurrence_FPR(ref, est)
+    tl_f, tl_p, tl_r = mp.three_layer_FPR(ref, est)
+    return (est_f, occ_f, tl_f, est_p, est_r, occ_p, occ_r, tl_p, tl_r)
 
 
 def main():
     pieces = sys.argv[1:] or QUALIFYING_26
+    dump = PatternDump(os.environ.get('SIA_OUT_DIR'), 'siatec_' + DUMP_VARIANT)
     acc = {v: [] for v in VARIANTS}
     npat = {v: [] for v in VARIANTS}
     for p in pieces:
@@ -171,6 +178,8 @@ def main():
             for v in VARIANTS:
                 est = [o for o in (occurrences(t, D, v) for t in enc) if len(o) >= 2]
                 npat[v].append(len(est))
+                if v == DUMP_VARIANT:
+                    dump.add(p, est)
                 s = score(ref, est)
                 if s:
                     acc[v].append(s)
@@ -183,18 +192,22 @@ def main():
     print("\n" + "=" * 80)
     print("SUMMARY   (ours 5-note: Est 0.776 Occ 0.344 3L 0.354, 24/26 | VMO Occ 0.136)")
     print("=" * 80)
-    print("%-26s %6s %6s %6s %8s %6s" % ("variant", "Est", "Occ", "3L", "Occ>0", "pats"))
+    print("%-26s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %6s" %
+          ("variant", "Est-P", "Est-R", "Est-F", "Occ-P", "Occ-R", "Occ-F", "3L-P", "3L-R", "3L-F", "Occ>0", "pats"))
     for v in VARIANTS:
         if acc[v]:
             a = np.mean(acc[v], axis=0)
             nz = sum(1 for x in acc[v] if x[1] > 0)
             results["siateccompress_" + v] = dict(est=a[0], occ=a[1], tl=a[2],
+                                                  est_p=a[3], est_r=a[4], occ_p=a[5], occ_r=a[6],
+                                                  tl_p=a[7], tl_r=a[8],
                                                   nonzero=nz, n=len(acc[v]),
                                                   mean_patterns=float(np.mean(npat[v])))
-            print("SIATECCompress-%-11s %6.3f %6.3f %6.3f  %3d/%-3d %6.0f" %
-                  (v, a[0], a[1], a[2], nz, len(acc[v]), np.mean(npat[v])))
+            print("SIATECCompress-%-11s %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f  %3d/%-3d %6.0f" %
+                  (v, a[3], a[4], a[0], a[5], a[6], a[1], a[7], a[8], a[2], nz, len(acc[v]), np.mean(npat[v])))
 
     out = os.path.join(os.environ.get("SIA_OUT_DIR", os.getcwd()), "baseline_siatec.json")
+    dump.save()
     json.dump(results, open(out, "w"), indent=2)
     print("\nwrote " + out)
 

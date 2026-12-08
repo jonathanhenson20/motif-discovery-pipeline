@@ -11,6 +11,10 @@ table in the report) and 5-note (the best window size found since; the report's
 
 Writes per-piece reports, then aggregates them into one summary table.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, re, glob
 import numpy as np
 import torch
@@ -20,21 +24,21 @@ import torch
 # 0-reports-in-12-minutes stall on 2026-08-31 matches this exact bug.
 torch.set_num_threads(int(os.environ.get("WL_NUM_THREADS", "1")))
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
+# (repo code folders are on sys.path via paths.add_code_paths())
 from urpattern_eval import load_model, load_pool
 from urpattern_eval_concatenated import run_window_level
 from qualifying_pieces import QUALIFYING_26
 
-TISMIR_CFG = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/config.yaml"
+TISMIR_CFG = _os.path.join(_P.PRETRAIN_SCRATCH, "4bar-2beat-rhythm-pitch-top20/config.yaml")
 CKPTS = {
-    "tismir": "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt",
-    "v24":    "/home/jhenson3/contrastive/runs/40songs_1bar_v24_tismir_cpu/backbone_finetuned.ckpt",
-    "v25":    "/home/jhenson3/contrastive/runs/40songs_1bar_v25_noteloss_cpu/backbone_finetuned.ckpt",
-    "v26":    "/home/jhenson3/contrastive/runs/v26/backbone_finetuned.ckpt",  # note-unit windows + new augmentation pool
-    "v27":    "/home/jhenson3/contrastive/runs/v27/backbone_finetuned.ckpt",  # 1-bar windows + new augmentation pool (vs v25)
+    "tismir": _os.path.join(_P.PRETRAIN_SCRATCH, "4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt"),
+    "v24":    _P.run_path("40songs_1bar_v24_tismir_cpu/backbone_finetuned.ckpt"),
+    "v25":    _P.run_path("40songs_1bar_v25_noteloss_cpu/backbone_finetuned.ckpt"),
+    "v26":    _P.run_path("v26/backbone_finetuned.ckpt"),  # note-unit windows + new augmentation pool
+    "v27":    _P.run_path("v27/backbone_finetuned.ckpt"),  # 1-bar windows + new augmentation pool (vs v25)
 }
 OUT = os.environ.get("WL_OUT_DIR", os.getcwd())
-WINDOWS = os.environ.get("WL_WINDOWS", "5note,1beat").split(",")
+WINDOWS = os.environ.get("WL_WINDOWS", "5note").split(",")   # 2026-12-08: back to 5-note (matches discover_ours.py; the 08-31 1-note default scored 0 by construction)
 if os.environ.get("WL_CKPTS"):
     CKPTS = {k: CKPTS[k] for k in os.environ["WL_CKPTS"].split(",")}
 
@@ -50,8 +54,14 @@ def agg(pat):
                        pw=g(r"Pairwise precision=[\d.]+ recall=[\d.]+ F1=([\d.]+)"),
                        gap=g(r"Gap:\s*([+-][\d.]+)"),
                        est=g(r"Establishment:.*?F=([\d.]+)"),
+                       est_p=g(r"Establishment: P=([\d.]+)"),
+                       est_r=g(r"Establishment: P=[\d.]+ R=([\d.]+)"),
                        occ=g(r"Occurrence:.*?F=([\d.]+)"),
-                       tl=g(r"Three-layer:.*?F=([\d.]+)"))
+                       occ_p=g(r"Occurrence:\s*P=([\d.]+)"),
+                       occ_r=g(r"Occurrence:\s*P=[\d.]+ R=([\d.]+)"),
+                       tl=g(r"Three-layer:.*?F=([\d.]+)"),
+                       tl_p=g(r"Three-layer:\s*P=([\d.]+)"),
+                       tl_r=g(r"Three-layer:\s*P=[\d.]+ R=([\d.]+)"))
     return rows
 
 
@@ -85,7 +95,8 @@ def main():
     print("  (report-era reference, OLD backbone at 1-beat: pretrain ARI 0.28 / Occ 0.118)")
     print("=" * 96)
     print(f"{'ckpt':8} {'window':7} {'ARI':>7} {'mAP':>7} {'MRR':>7} {'pwF1':>7} {'Gap':>7} "
-          f"{'Est':>7} {'Occ':>7} {'3L':>7} {'Occ>0':>7}")
+          f"{'Est-P':>7} {'Est-R':>7} {'Est-F':>7} {'Occ-P':>7} {'Occ-R':>7} {'Occ-F':>7} "
+          f"{'3L-P':>7} {'3L-R':>7} {'3L-F':>7} {'Occ>0':>7}")
     for name in CKPTS:
         for win in WINDOWS:
             rows = agg(os.path.join(OUT, f"{name}_{win}", "*_report.txt"))
@@ -97,7 +108,10 @@ def main():
             occs = [r["occ"] for r in rows.values() if r["occ"] is not None]
             nz = sum(1 for x in occs if x > 0)
             print(f"{name:8} {win:7} {m('ari'):7.3f} {m('map_'):7.3f} {m('mrr'):7.3f} {m('pw'):7.3f} "
-                  f"{m('gap'):+7.3f} {m('est'):7.3f} {m('occ'):7.3f} {m('tl'):7.3f}  {nz:3d}/{len(occs)}")
+                  f"{m('gap'):+7.3f} "
+                  f"{m('est_p'):7.3f} {m('est_r'):7.3f} {m('est'):7.3f} "
+                  f"{m('occ_p'):7.3f} {m('occ_r'):7.3f} {m('occ'):7.3f} "
+                  f"{m('tl_p'):7.3f} {m('tl_r'):7.3f} {m('tl'):7.3f}  {nz:3d}/{len(occs)}")
 
 
 if __name__ == "__main__":

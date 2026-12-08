@@ -15,6 +15,10 @@ Usage:
         --snippets_dir ~/transformations/snippets/2bar \
         --output_dir  ~/transformations/results/2bar
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -30,7 +34,7 @@ import torch
 from pathlib import Path
 from sklearn.manifold import TSNE
 
-sys.path.insert(0, os.path.expanduser("~/RAModel"))
+sys.path.insert(0, _P.RAMODEL_DIR)
 from ramodel.datasets.midi import MidiDataset, Piece
 from ramodel.datasets.midi_graph import MidiGraphDataset
 from hydra.utils import instantiate
@@ -78,7 +82,7 @@ def load_model(checkpoint_path):
     ckpt = torch.load(os.path.expanduser(checkpoint_path),
                       map_location="cpu", weights_only=False)
     cfg = OmegaConf.load(os.path.expanduser(
-        "~/runs/graph_edge_pretrain/config.yaml"))
+        _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain/config.yaml")))
     model = instantiate(cfg.model)
     missing, unexpected = model.load_state_dict(
         ckpt["state_dict"], strict=False)
@@ -288,7 +292,7 @@ def replot(output_dir, bar_len, perplexity_arg, no_umap):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint",
-                        default="~/runs/graph_edge_pretrain/epoch39-step107839-val_loss2.7500.ckpt")
+                        default=_os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain/epoch39-step107839-val_loss2.7500.ckpt"))
     parser.add_argument("--snippets_dir", default=None,
                         help="Required unless --replot is set")
     parser.add_argument("--output_dir",   required=True)

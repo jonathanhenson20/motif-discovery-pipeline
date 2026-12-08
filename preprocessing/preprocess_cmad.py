@@ -14,6 +14,10 @@ Usage:
         --dataset_dir ~/datasets/CMAD \
         --output_file  ~/datasets/cmad_processed.json
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -23,7 +27,7 @@ import numpy as np
 import miditoolkit
 import mido
 
-sys.path.insert(0, os.path.expanduser("~/preprocessing"))
+sys.path.insert(0, _P.PREPROCESS_CODE)
 from key_utils import key_to_number
 
 

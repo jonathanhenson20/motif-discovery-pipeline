@@ -10,6 +10,10 @@ Usage:
         --output_dir ~/transformations/examples \
         --num_songs 3
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -17,7 +21,7 @@ import json
 import argparse
 import random
 
-sys.path.insert(0, os.path.expanduser("~/transformations"))
+sys.path.insert(0, _P.LEGACY_TRANSFORMATIONS)
 from pitch_transforms import sp_pt, invert, retrograde, pa, pa_tt
 
 
@@ -148,7 +152,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True,
                         help="Path to processed JSONL file")
-    parser.add_argument("--output_dir", default="~/transformations/examples",
+    parser.add_argument("--output_dir", default=_os.path.join(_P.LEGACY_TRANSFORMATIONS, "examples"),
                         help="Output directory for transformed JSON files")
     parser.add_argument("--num_songs", type=int, default=3,
                         help="Number of songs to process")

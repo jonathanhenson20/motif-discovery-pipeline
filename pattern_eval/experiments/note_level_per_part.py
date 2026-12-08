@@ -9,8 +9,12 @@ so cross-voice/cross-time motif recurrence (e.g. voice 2 restating a motif
 voice 1 introduced earlier) is still fully detectable at the clustering
 stage -- only the ENCODING is part-isolated, not the comparison.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
+# (repo code folders are on sys.path via paths.add_code_paths())
 import copy
 import numpy as np
 import torch
@@ -26,8 +30,8 @@ from urpattern_eval import (
 )
 from sklearn.metrics import adjusted_rand_score
 
-CKPT = "/home/jhenson3/contrastive/runs/40songs_1bar_v19/backbone_finetuned.ckpt"
-CFG = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/config.yaml"
+CKPT = _P.run_path("40songs_1bar_v19/backbone_finetuned.ckpt")
+CFG = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/config.yaml")
 
 
 def encode_piece(model, piece_dict):

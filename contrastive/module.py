@@ -20,6 +20,27 @@ from ramodel.loss.info_nce import info_nce, info_nce_masked
 # fail at import time on a dependency only the --loss barlow path uses.
 
 
+def _info_nce_weighted(q, k, tau, exclude_mask=None, weights=None) -> torch.Tensor:
+    """Same as ramodel.loss.info_nce.info_nce/info_nce_masked, but each ROW's
+    (anchor i's) cross-entropy term is scaled by weights[i] before averaging,
+    instead of every row counting equally -- see dataset.py's
+    TRANSFORM_CL_WEIGHT. weights=None (or all-1.0) reproduces info_nce/
+    info_nce_masked's plain mean exactly: (per_sample * 1).sum() / n ==
+    per_sample.mean()."""
+    q = nn.functional.normalize(q, dim=-1)
+    k = nn.functional.normalize(k, dim=-1)
+    logits = (q @ k.T) / tau
+    if exclude_mask is not None:
+        exclude_mask = exclude_mask.clone()
+        exclude_mask.fill_diagonal_(False)
+        logits = logits.masked_fill(exclude_mask, float("-inf"))
+    labels = torch.arange(q.size(0), device=q.device)
+    per_sample = nn.functional.cross_entropy(logits, labels, reduction="none")
+    if weights is None:
+        return per_sample.mean()
+    return (per_sample * weights).sum() / weights.sum().clamp_min(1e-8)
+
+
 def _same_song_mask(song_ids, device) -> torch.Tensor:
     """[N, N] bool mask, True where two batch items come from the same song
     (excluding the trivial i==i case, which info_nce_masked ignores anyway)."""
@@ -132,12 +153,19 @@ class GraphSimCLR(pl.LightningModule):
             # (used only to build InfoNCE's exclude-mask) are irrelevant here.
             from ramodel.module.barlow_twins import barlow_twins_loss
             return barlow_twins_loss(q, k, lmbda=self.hparams.barlow_lmbda)
+        # per-sample transform-aware loss weight (see dataset.py's
+        # TRANSFORM_CL_WEIGHT) -- absent (e.g. WholePieceContrastiveDataset,
+        # which never sets it) falls back to None, i.e. plain flat InfoNCE.
+        weights = getattr(pos_batch, "cl_weight", None)
+        if weights is not None:
+            weights = weights.view(-1).to(q.device)
         if song_ids is not None:
             mask = _exclude_mask(song_ids, dup_ids, device=q.device) if dup_ids is not None \
                 else _same_song_mask(song_ids, device=q.device)
-            return (info_nce_masked(q, k, tau=self.hparams.tau, exclude_mask=mask)
-                    + info_nce_masked(k, q, tau=self.hparams.tau, exclude_mask=mask)) / 2
-        return (info_nce(q, k, tau=self.hparams.tau) + info_nce(k, q, tau=self.hparams.tau)) / 2
+            return (_info_nce_weighted(q, k, tau=self.hparams.tau, exclude_mask=mask, weights=weights)
+                    + _info_nce_weighted(k, q, tau=self.hparams.tau, exclude_mask=mask, weights=weights)) / 2
+        return (_info_nce_weighted(q, k, tau=self.hparams.tau, weights=weights)
+                + _info_nce_weighted(k, q, tau=self.hparams.tau, weights=weights)) / 2
 
     def _note_correspondence_loss(self, anchor_batch, pos_batch):
         """Stage B: note-level InfoNCE using the KNOWN note-to-note map that

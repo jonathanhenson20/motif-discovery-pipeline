@@ -18,6 +18,10 @@ Usage:
         --labels pretrained v12 \
         --out-dir ~/analysis_out/pattern_recognition/urpattern_intra_inter_histogram
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import os
 import sys
 import argparse
@@ -36,7 +40,7 @@ def main():
     ap.add_argument("--ckpt", nargs="+", required=True)
     ap.add_argument("--labels", nargs="+", default=None)
     ap.add_argument("--beat_len", type=float, default=1.0)
-    ap.add_argument("--out-dir", default=os.path.expanduser("~/analysis_out/pattern_recognition/urpattern_intra_inter_histogram"))
+    ap.add_argument("--out-dir", default=_os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/urpattern_intra_inter_histogram"))
     ap.add_argument("--cfgs", nargs="+", default=None,
                      help="Per-checkpoint config.yaml matching that checkpoint's backbone "
                           "architecture, aligned with --ckpt; pass '-' for checkpoints using "

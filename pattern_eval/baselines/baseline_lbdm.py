@@ -28,12 +28,16 @@ Numbers to beat (26-piece qualifying set, Occ-F is the only trustworthy metric):
   novelty curve (ours, v24)    Est 0.667 / Occ 0.197 / 3L 0.264, 17/26
   VMO                          Est 0.510 / Occ 0.136 / 3L 0.133, 21/26
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, json, time
 from collections import defaultdict
 import numpy as np
 from scipy.signal import find_peaks
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from urpattern_eval import (
     load_piece, _note_lookup, true_patterns_for_mir_eval,
@@ -41,6 +45,7 @@ from urpattern_eval import (
 )
 from urpattern_eval_concatenated import concatenate_parts
 from qualifying_pieces import QUALIFYING_26
+from pattern_dump import PatternDump
 import mir_eval.pattern as mp
 
 PROMINENCES  = [float(x) for x in os.environ.get("LBDM_PROM", "0.05,0.1,0.15,0.25").split(",")]
@@ -180,6 +185,8 @@ def main():
             print(f"  !!! {p}: {type(e).__name__}: {e}", flush=True)
 
     results = {}
+    DUMP_KEY = os.environ.get('LBDM_DUMP_KEY', 'lbdm|prom0.05|dist3')   # best config by Occ
+    dump = PatternDump(os.environ.get('LBDM_OUT_DIR'), 'lbdm')
     for prom in PROMINENCES:
         for dist in MIN_DISTANCE:
             key = f"lbdm|prom{prom}|dist{dist}"
@@ -192,6 +199,8 @@ def main():
                     sim = segment_features(segs, pitches, onsets)
                     est = cluster_and_group(segs, sim, midi_idx, lookup, MIN_RECURRENCE)
                     npat.append(len(est))
+                    if key == DUMP_KEY:
+                        dump.add(p, est)
                     s = score(ref, est)
                     if s:
                         acc.append(s)
@@ -214,6 +223,7 @@ def main():
         print(f"{k:22s} {r['est']:6.3f} {r['occ']:6.3f} {r['tl']:6.3f}"
               f"  {r['nonzero']:3d}/{r['n']:-3d} {r['mean_segments']:6.0f} {r['mean_patterns']:6.0f}")
 
+    dump.save()
     out = os.path.join(os.environ.get("LBDM_OUT_DIR", os.getcwd()), "baseline_lbdm.json")
     json.dump(results, open(out, "w"), indent=2)
     print(f"\nwrote {out}")

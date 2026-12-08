@@ -12,6 +12,10 @@ Usage:
         --val_memmap   /scratch/jhenson3/datasets/memmap/combined_melody/val \
         --output_dir   ~/runs/barlow_melody
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import argparse
 import os
@@ -24,7 +28,7 @@ from torch.utils.data import DataLoader
 from omegaconf import OmegaConf
 from hydra.utils import instantiate
 
-sys.path.insert(0, os.path.expanduser("~/RAModel"))
+sys.path.insert(0, _P.RAMODEL_DIR)
 sys.path.insert(0, os.path.dirname(__file__))
 
 from ramodel.datasets.midi_mem import MidiMemmapDataset
@@ -64,10 +68,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--train_memmap",
-                        default="/scratch/jhenson3/datasets/memmap/combined_melody/train")
+                        default=_os.path.join(_P.DATA_ROOT, "memmap/combined_melody/train"))
     parser.add_argument("--val_memmap",
-                        default="/scratch/jhenson3/datasets/memmap/combined_melody/val")
-    parser.add_argument("--output_dir", default="/home/jhenson3/runs/barlow_melody")
+                        default=_os.path.join(_P.DATA_ROOT, "memmap/combined_melody/val"))
+    parser.add_argument("--output_dir", default=_os.path.join(_P.PRETRAIN_HOME, "barlow_melody"))
     parser.add_argument("--max_epochs", type=int, default=5)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--num_workers", type=int, default=8)

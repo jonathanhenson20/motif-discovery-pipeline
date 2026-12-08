@@ -20,6 +20,10 @@ Usage:
         --dataset nottingham --bars 4 \
         --threshold 0.6
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -31,10 +35,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 
-sys.path.insert(0, "/home/jhenson3/transformations")
+# (repo code folders are on sys.path via paths.add_code_paths())
 import analyze_transforms as AT
 
-JSONL_DIR = "/scratch/jhenson3/datasets/processed_jsonl_files"
+JSONL_DIR = _os.path.join(_P.DATA_ROOT, "processed_jsonl_files")
 NO_SUFFIX_DATASETS = {"cocopops", "essen", "nottingham"}
 
 

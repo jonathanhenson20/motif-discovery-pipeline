@@ -10,6 +10,10 @@ attention mask, not a learned gate -- M2BERT has no analog to PatternGraph's
 GlobalAttention pooling option) -> projection head -> L2-normalised embedding.
 """
 from __future__ import annotations
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -20,8 +24,8 @@ import torch.nn as nn
 import pytorch_lightning as pl
 
 TRAIN_ROOT = os.environ.get("TRAIN_ROOT") or str(Path(__file__).resolve().parent)
-RAMODEL = os.environ.get("RAMODEL_DIR") or "/home/jhenson3/RAModel"
-M2BERT_DIR = os.environ.get("M2BERT_DIR") or "/scratch/jhenson3/baselines/M2BERT-main"
+RAMODEL = os.environ.get("RAMODEL_DIR") or _P.RAMODEL_DIR
+M2BERT_DIR = os.environ.get("M2BERT_DIR") or _os.path.join(_P.BASELINES_DIR, "M2BERT-main")
 for p in [RAMODEL, M2BERT_DIR]:
     if p not in sys.path:
         sys.path.insert(0, p)

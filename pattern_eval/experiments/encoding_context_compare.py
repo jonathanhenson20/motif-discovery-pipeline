@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
+import os
+EVAL_ROOT = _P.EVAL_ROOT  # dataset/, checkpoints/, moemb/ -- see paths.py
 """
 Does encoding CONTEXT change Est/Occ/3L, and does merging still help at a
 sensible window size?
@@ -28,8 +34,7 @@ import sys, os, json, time
 from collections import defaultdict
 import numpy as np
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 import torch
 from torch_geometric.data import Batch
 
@@ -39,27 +44,93 @@ from urpattern_eval import (
     load_piece, load_annotations, est_occ_thr_metrics,
     true_patterns_for_mir_eval, _note_lookup,
     make_windows, make_note_count_windows,
-    auto_threshold, cluster_windows, DEVICE,
+    auto_threshold, cluster_windows, pick_threshold, DEVICE,
 )
 from urpattern_eval_concatenated import concatenate_parts, build_graph
 from qualifying_pieces import QUALIFYING_26
 import mir_eval.pattern as mp
 
-PRETRAIN = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/epoch27-step73927-val_loss2.5640.ckpt"
-V19      = "/home/jhenson3/contrastive/runs/40songs_1bar_v19/backbone_finetuned.ckpt"
-CFG      = "/home/jhenson3/runs/graph_edge_pretrain_dpitch_fixed/config.yaml"
+PRETRAIN = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/epoch27-step73927-val_loss2.5640.ckpt")
+V19      = _P.run_path("40songs_1bar_v19/backbone_finetuned.ckpt")
+CFG      = _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain_dpitch_fixed/config.yaml")
 
 # The 2026-08-22 TISMIR backbone. Its config drops is_vertical/drum_pair and adds
 # edge_kind, so it needs RAModel on the ismir2026 branch -- on which PRETRAIN and
 # V19 above will NOT load, since build_candidates no longer produces the edge
 # fields their configs declare. Pick one era per run.
-TISMIR     = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt"
-TISMIR_CFG = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/config.yaml"
+TISMIR     = os.path.join(EVAL_ROOT, "checkpoints/tismir/epoch37-step357826-val_loss3.4517.ckpt")
+TISMIR_CFG = os.path.join(EVAL_ROOT, "checkpoints/tismir/config.yaml")
 
-V24 = "/home/jhenson3/contrastive/runs/40songs_1bar_v24_tismir_cpu/backbone_finetuned.ckpt"
-V25 = "/home/jhenson3/contrastive/runs/40songs_1bar_v25_noteloss_cpu/backbone_finetuned.ckpt"
-V26 = "/home/jhenson3/contrastive/runs/v26/backbone_finetuned.ckpt"       # note-count windows (3-7 notes), new augmentation pool
-V27 = "/home/jhenson3/contrastive/runs/v27/backbone_finetuned.ckpt"       # 1-bar windows (v25 recipe), new augmentation pool
+V24 = os.path.join(EVAL_ROOT, "checkpoints/v24/backbone_finetuned.ckpt")
+V25 = os.path.join(EVAL_ROOT, "checkpoints/v25/backbone_finetuned.ckpt")
+V26 = os.path.join(EVAL_ROOT, "checkpoints/v26/backbone_finetuned.ckpt")  # note-count windows (3-7 notes), new augmentation pool
+V27 = os.path.join(EVAL_ROOT, "checkpoints/v27/backbone_finetuned.ckpt")  # 1-bar windows (v25 recipe), new augmentation pool
+V28 = os.path.join(EVAL_ROOT, "checkpoints/v28/backbone_finetuned.ckpt")  # variable TIME-span windows (1 beat .. 2 bars, continuous draw, min 3 notes), new augmentation pool
+# 2026-10-13 follow-up runs -- not yet assigned vNN names, point directly at
+# the cluster's ~/contrastive/runs/ instead of copying into checkpoints/
+# (these paths are valid on bluehive as soon as each training job writes its
+# checkpoint, so an sbatch eval job with --dependency=afterok can read them
+# immediately with no manual copy step / race condition).
+NOTEWIN_V2 = _P.run_path("40songs_notewin_v2/backbone_finetuned.ckpt")  # note-count windows widened 3-7 -> 2-9
+TIMEWIN_V2 = _P.run_path("40songs_timewin_v2/backbone_finetuned.ckpt")  # v28's time-window recipe + rest-fraction fix + widened floor/ceiling
+PAD1BEAT   = _P.run_path("40songs_pad1beat/backbone_finetuned.ckpt")    # current recipe + pad_beats=1.0
+PAD1BAR    = _P.run_path("40songs_pad1bar/backbone_finetuned.ckpt")     # current recipe + pad_bars=1.0
+WEIGHTED_NOPAD   = _P.run_path("40songs_weighted_nopad/backbone_finetuned.ckpt")    # note windows, frequency-weighted draw, no padding
+WEIGHTED_PADREAL = _P.run_path("40songs_weighted_padreal/backbone_finetuned.ckpt")  # + note-proportional padding, real (untransformed)
+WEIGHTED_PADCROP = _P.run_path("40songs_weighted_padcrop/backbone_finetuned.ckpt")  # + note-proportional padding, transform-then-crop
+RELEVANT_NOPAD   = _P.run_path("40songs_relevant_nopad/backbone_finetuned.ckpt")    # note windows, flat draw, relevance-filtered datasets, no padding
+RELEVANT_PADREAL = _P.run_path("40songs_relevant_padreal/backbone_finetuned.ckpt")  # + note-proportional padding, real (untransformed)
+RELEVANT_PADCROP = _P.run_path("40songs_relevant_padcrop/backbone_finetuned.ckpt")  # + note-proportional padding, transform-then-crop
+PADCROP_ISOLATED = _P.run_path("40songs_padcrop_isolated/backbone_finetuned.ckpt")  # notewin_v2 recipe + pad_crop fraction=0.5, no second variable
+PADCROP_FRAC025  = _P.run_path("40songs_padcrop_frac025/backbone_finetuned.ckpt")   # same, fraction=0.25
+# 2026-10-19: timewin_v2's recipe combined with each note-axis lever that
+# already helped, tested on the time-window axis for the first time.
+TIMEWIN_WEIGHTED = _P.run_path("40songs_timewin_weighted/backbone_finetuned.ckpt")  # + frequency-weighted span draw, widened to 32 beats
+TIMEWIN_RELEVANT = _P.run_path("40songs_timewin_relevant/backbone_finetuned.ckpt")  # + dataset-relevance filtering (5 of 9 datasets)
+TIMEWIN_PADREAL  = _P.run_path("40songs_timewin_padreal/backbone_finetuned.ckpt")   # + note-proportional padding, real (untransformed)
+TIMEWIN_PADCROP  = _P.run_path("40songs_timewin_padcrop/backbone_finetuned.ckpt")   # + note-proportional padding, transform-then-crop
+# 2026-10-26/27: mentor-directed architecture change -- weighted_padcrop's
+# exact recipe (note-count windows, frequency-weighted draw, 50%-fraction
+# transform-crop padding), but polyphonic input (--keep-all-voices, never
+# melody-extracted, 5 of 9 datasets confirmed genuinely multi-voice) +
+# transforms restricted to the piece's detected key (--diatonic-only:
+# sp_pt/ci -> pa_tt/di, off-scale-gated; windows with no detected key
+# dropped). Single-variable-at-a-time comparison against weighted_padcrop.
+POLY_DIATONIC = _P.run_path("40songs_poly_diatonic/backbone_finetuned.ckpt")
+# 2026-10-27 follow-ups to poly_diatonic, which lost on every discovery/
+# retrieval metric vs. weighted_padcrop but confounded THREE variables at
+# once (voices, diatonic transforms, AND a 9->5 dataset-pool shrink):
+ALLVOICES = _P.run_path("40songs_allvoices/backbone_finetuned.ckpt")           # keep-all-voices against the FULL 9-dataset pool (no --diatonic-only), isolating voices alone with no pool-size confound
+POLY_DIATONIC_MOREDATA = _P.run_path("40songs_poly_diatonic_moredata/backbone_finetuned.ckpt")  # poly_diatonic's exact recipe, but the 4 small polyphonic datasets maxed to their real sizes (53/44/22/44) and pop909 raised 40->150
+WEIGHTED_PADCROP_WHOLEPIECE = _P.run_path("40songs_weighted_padcrop_wholepiece/backbone_finetuned.ckpt")  # weighted_padcrop's exact recipe, but --pad-whole-piece instead of --note-pad-fraction 0.5 (context baked into TRAINING, not just swapped in at eval -- see bps_m2bert_investigation.txt on why eval-only whole-piece encoding alone hurt)
+WEIGHTED_PADCROP_WHOLEPIECE_FAST = _P.run_path("10songs_weighted_padcrop_wholepiece_fast/backbone_finetuned.ckpt")  # same as weighted_padcrop_wholepiece but --max-songs-per-dataset 10 --epochs 10 (was 40/25) -- the full-scope run was going to take ~21h against a 12h budget, killed and replaced with this smaller-scope version (~2h)
+WEIGHTED_PADCROP_WHOLEPIECE_V2 = _P.run_path("40songs_weighted_padcrop_wholepiece_v2/backbone_finetuned.ckpt")  # same as weighted_padcrop_wholepiece but --max-windows-per-song 10 (full 40-songs-per-dataset diversity kept, unlike _fast which cut songs -- this caps windows/song instead, measured ~4.8h for the full 25 epochs vs ~21h uncapped)
+# 2026-11-12: mentor's new RAModel pretrain backbone (not one of our own
+# contrastive fine-tunes) -- REINFORCE-trained edge selection (edge_mode=
+# reinforce, scorer_arch=role_pair, k_top_horizontal=10, k_top_vertical=10)
+# over much narrower candidate windows (1 bar / 12 vertical units, vs
+# tismir's 4 bar / 24) than every other checkpoint here. Architecture
+# genuinely differs from TISMIR_CFG (new edge_pred fields) -- MUST use its
+# own cfg (confirmed via submit_check_rl_h10v10.sh: missing=0 unexpected=0
+# only with this cfg, same "wrong-arch-shows-as-missing" failure mode
+# load_model's own docstring warns about for the dpitch-fixed backbones).
+RL_H10V10     = os.path.join(EVAL_ROOT, "checkpoints/RL_h10v10/epoch67-step695000-val_loss2.1732.ckpt")
+RL_H10V10_CFG = os.path.join(EVAL_ROOT, "checkpoints/RL_h10v10/config.yaml")
+# 2026-11-12: our own contrastive fine-tunes OF RL_h10v10 (same 5 recipes
+# already run on tismir -- v25/note-correspondence, timewin_v2/varied
+# windows, weighted_padcrop, poly_diatonic, allvoices -- see each
+# submit_contrastive_rl_h10v10_*.sh for the exact flags). Fine-tuning
+# preserves the base architecture, so these use RL_H10V10_CFG too, not
+# TISMIR_CFG.
+RL_H10V10_V25NOTELOSS     = _P.run_path("rl_h10v10_v25noteloss/backbone_finetuned.ckpt")
+RL_H10V10_TIMEWIN         = _P.run_path("rl_h10v10_timewin/backbone_finetuned.ckpt")
+RL_H10V10_WEIGHTED_PADCROP = _P.run_path("rl_h10v10_weighted_padcrop/backbone_finetuned.ckpt")
+RL_H10V10_POLY_DIATONIC   = _P.run_path("rl_h10v10_poly_diatonic/backbone_finetuned.ckpt")
+RL_H10V10_ALLVOICES       = _P.run_path("rl_h10v10_allvoices/backbone_finetuned.ckpt")
+# weighted_padcrop recipe + hierarchical/soft-target --transform-weight-table
+# (2026-11-13, see submit_measure_transform_similarity_rl_h10v10.sh / dataset.
+# TRANSFORM_CL_WEIGHT) -- A/B test against flat-InfoNCE rl_h10v10_weighted_padcrop.
+RL_H10V10_WEIGHTED_PADCROP_HIER = _P.run_path("rl_h10v10_weighted_padcrop_hier/backbone_finetuned.ckpt")
 _KNOWN = {
     "pretrain": (PRETRAIN, CFG),
     "v19":      (V19, CFG),
@@ -68,6 +139,36 @@ _KNOWN = {
     "v25":      (V25, TISMIR_CFG),      # tismir + window CL + note-correspondence loss (Stage B)
     "v26":      (V26, TISMIR_CFG),      # note-unit windows + new augmentation pool
     "v27":      (V27, TISMIR_CFG),      # 1-bar windows + new augmentation pool (vs v25)
+    "notewin_v2": (NOTEWIN_V2, TISMIR_CFG),
+    "timewin_v2": (TIMEWIN_V2, TISMIR_CFG),
+    "pad1beat":   (PAD1BEAT, TISMIR_CFG),
+    "pad1bar":    (PAD1BAR, TISMIR_CFG),
+    "weighted_nopad":   (WEIGHTED_NOPAD, TISMIR_CFG),
+    "weighted_padreal": (WEIGHTED_PADREAL, TISMIR_CFG),
+    "weighted_padcrop": (WEIGHTED_PADCROP, TISMIR_CFG),
+    "relevant_nopad":   (RELEVANT_NOPAD, TISMIR_CFG),
+    "relevant_padreal": (RELEVANT_PADREAL, TISMIR_CFG),
+    "relevant_padcrop": (RELEVANT_PADCROP, TISMIR_CFG),
+    "padcrop_isolated": (PADCROP_ISOLATED, TISMIR_CFG),
+    "padcrop_frac025":  (PADCROP_FRAC025, TISMIR_CFG),
+    "v28":      (V28, TISMIR_CFG),      # variable time-span windows (1 beat .. 2 bars) + new augmentation pool
+    "timewin_weighted": (TIMEWIN_WEIGHTED, TISMIR_CFG),
+    "timewin_relevant": (TIMEWIN_RELEVANT, TISMIR_CFG),
+    "timewin_padreal":  (TIMEWIN_PADREAL, TISMIR_CFG),
+    "timewin_padcrop":  (TIMEWIN_PADCROP, TISMIR_CFG),
+    "poly_diatonic": (POLY_DIATONIC, TISMIR_CFG),
+    "allvoices": (ALLVOICES, TISMIR_CFG),
+    "poly_diatonic_moredata": (POLY_DIATONIC_MOREDATA, TISMIR_CFG),
+    "weighted_padcrop_wholepiece": (WEIGHTED_PADCROP_WHOLEPIECE, TISMIR_CFG),
+    "weighted_padcrop_wholepiece_fast": (WEIGHTED_PADCROP_WHOLEPIECE_FAST, TISMIR_CFG),
+    "weighted_padcrop_wholepiece_v2": (WEIGHTED_PADCROP_WHOLEPIECE_V2, TISMIR_CFG),
+    "rl_h10v10": (RL_H10V10, RL_H10V10_CFG),
+    "rl_h10v10_v25noteloss": (RL_H10V10_V25NOTELOSS, RL_H10V10_CFG),
+    "rl_h10v10_timewin": (RL_H10V10_TIMEWIN, RL_H10V10_CFG),
+    "rl_h10v10_weighted_padcrop": (RL_H10V10_WEIGHTED_PADCROP, RL_H10V10_CFG),
+    "rl_h10v10_poly_diatonic": (RL_H10V10_POLY_DIATONIC, RL_H10V10_CFG),
+    "rl_h10v10_allvoices": (RL_H10V10_ALLVOICES, RL_H10V10_CFG),
+    "rl_h10v10_weighted_padcrop_hier": (RL_H10V10_WEIGHTED_PADCROP_HIER, RL_H10V10_CFG),
 }
 # Default is the current backbone. "pretrain"/"v19" are the pre-ismir2026 era and
 # will NOT load while RAModel is on that branch -- kept only for the record.
@@ -145,7 +246,7 @@ def cluster(embs):
     n = np.linalg.norm(emb_c, axis=1, keepdims=True); n[n == 0] = 1.0
     emb_n = emb_c / n
     sim = emb_n @ emb_n.T
-    return cluster_windows(sim, auto_threshold(sim))
+    return cluster_windows(sim, pick_threshold(sim))
 
 
 def patterns(piece_dict, snippets, labels, mode):
@@ -183,9 +284,13 @@ def patterns(piece_dict, snippets, labels, mode):
 def score(ref, est):
     if not ref or not est:
         return None
-    return (mp.establishment_FPR(ref, est)[0],
-            mp.occurrence_FPR(ref, est)[0],
-            mp.three_layer_FPR(ref, est)[0])
+    est_f, est_p, est_r = mp.establishment_FPR(ref, est)
+    occ_f, occ_p, occ_r = mp.occurrence_FPR(ref, est)
+    tl_f, tl_p, tl_r = mp.three_layer_FPR(ref, est)
+    # indices 0-2 (F1-only) kept first for every pre-existing a[0]/a[1]/a[2]
+    # caller; P/R appended after so np.mean(acc, axis=0) still macro-averages
+    # correctly and nothing downstream needs to change shape assumptions.
+    return (est_f, occ_f, tl_f, est_p, est_r, occ_p, occ_r, tl_p, tl_r)
 
 
 def main():

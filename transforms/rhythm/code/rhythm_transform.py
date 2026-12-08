@@ -90,8 +90,16 @@ def ra(
     grid: float = GRID,
     min_dur: float = MIN_SPLIT_DUR,
     min_candidate_dur: float = MIN_CANDIDATE_DUR,
+    max_frac: float = 0.25,
 ) -> Pattern:
-    """RA - shift up to floor(n/4) interior notes' onsets later by half their
+    """2026-10-13: added max_frac (default 0.25 reproduces the original fixed
+    n//4 exactly, purely additive) for an optional "harder augmentation"
+    caller in ~/contrastive/dataset.py (--augment-intensity hard). The shift
+    AMOUNT itself (half the IOI) is intentionally not exposed -- it's what
+    guarantees no overlap with the next note; only how many notes get
+    touched is safe to turn up.
+
+    RA - shift up to floor(n/4) interior notes' onsets later by half their
     IOI (at least 1 grid tick, even when floor(n/4) rounds down to 0).
 
     Picks interior notes i (not first, not last). IOI = onsets[i] - onsets[i-1].
@@ -146,7 +154,7 @@ def ra(
         return list(pat)
     rng = random.Random(seed)
 
-    n_alter = max(1, n // 4)
+    n_alter = max(1, int(n * max_frac))
     candidates = [i for i in range(1, n - 1) if pat[i][2] > min_candidate_dur]
     rng.shuffle(candidates)
     to_alter: List[int] = []
@@ -200,8 +208,12 @@ def ra_off(
     grid: float = GRID,
     min_dur: float = MIN_SPLIT_DUR,
     min_candidate_dur: float = MIN_CANDIDATE_DUR,
+    max_frac: float = 0.25,
 ) -> Pattern:
-    """RA_OFF - RA "offset": shorten up to floor(n/4) interior notes'
+    """2026-10-13: added max_frac (default 0.25 reproduces the original fixed
+    n//4 exactly, purely additive) -- see ra's matching docstring note.
+
+    RA_OFF - RA "offset": shorten up to floor(n/4) interior notes'
     durations by half (floored to a whole grid tick, at least 1 tick) instead
     of shifting their onsets. Mirrors ``ra`` exactly but alters the note's
     *offset* (release point) instead of its onset -- onsets are never
@@ -237,7 +249,7 @@ def ra_off(
         return list(pat)
     rng = random.Random(seed)
 
-    n_alter = max(1, n // 4)
+    n_alter = max(1, int(n * max_frac))
     candidates = [i for i in range(1, n - 1) if pat[i][2] > min_candidate_dur]
     rng.shuffle(candidates)
     to_alter: List[int] = []

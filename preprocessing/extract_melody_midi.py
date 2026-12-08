@@ -1,7 +1,11 @@
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import miditoolkit, os
 
-input_dir  = '/scratch/jhenson3/datasets/POP909-CL-Dataset/POP909_processed/'
-output_dir = '/scratch/jhenson3/datasets/pop909_melody_midi/'
+input_dir  = _os.path.join(_P.DATA_ROOT, 'POP909-CL-Dataset/POP909_processed/')
+output_dir = _os.path.join(_P.DATA_ROOT, 'pop909_melody_midi/')
 os.makedirs(output_dir, exist_ok=True)
 
 for fname in sorted(os.listdir(input_dir)):

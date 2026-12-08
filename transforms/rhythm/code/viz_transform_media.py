@@ -32,6 +32,10 @@ Or directly::
 """
 
 from __future__ import annotations
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import argparse
 import json
@@ -55,7 +59,7 @@ from PIL import Image, ImageDraw, ImageFont
 import rhythm_transform as R
 
 BASE = Path(__file__).resolve().parent.parent
-LILYPOND = Path("/scratch/clabian2/tools/lilypond-2.24.4/bin/lilypond")
+LILYPOND = Path(_os.path.join(_P.CONNOR_SCRATCH, "tools/lilypond-2.24.4/bin/lilypond"))
 CONVERT = shutil.which("convert") or "/usr/bin/convert"
 OUT_ROOT_NAME = "transform_demos"
 DATASETS = ("cocopops", "essen", "nottingham")

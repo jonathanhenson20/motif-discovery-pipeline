@@ -24,26 +24,35 @@ Numbers to beat (26-piece qualifying set, Occ-F is the only trustworthy metric):
   SIATECCompress-BB        Est 0.502 / Occ 0.296 / 3L 0.227, 22/26
   VMO                      Est 0.510 / Occ 0.136 / 3L 0.133, 21/26
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, json, time
 import numpy as np
 import torch as _torch_early
 _torch_early.set_num_threads(int(os.environ.get("M2B_NUM_THREADS", "1")))  # see train_contrastive.py
 
-M2BERT_DIR = "/scratch/jhenson3/baselines/M2BERT-main"
-CKPT       = "/scratch/jhenson3/baselines/m2bert_ckpt/model_best.ckpt"
-DICT       = M2BERT_DIR + "/data_creation/prepare_data/dict/CP.pkl"
-URP        = "/scratch/jhenson3/datasets/URPattern-Dataset/Annotated"
+# Portable paths (laptop bundle): override with M2B_DIR / M2B_CKPT / M2B_DICT / URPATTERN_BASE.
+# Point M2B_CKPT at backbone_finetuned.ckpt to score the contrastively fine-tuned model.
+M2BERT_DIR = os.environ.get("M2B_DIR", _os.path.join(_P.BASELINES_DIR, "M2BERT-main"))
+CKPT       = os.environ.get("M2B_CKPT", _os.path.join(_P.BASELINES_DIR, "m2bert_ckpt/model_best.ckpt"))
+DICT       = os.environ.get("M2B_DICT", M2BERT_DIR + "/data_creation/prepare_data/dict/CP.pkl")
+URP        = os.environ.get("URPATTERN_BASE", _os.path.join(_P.DATA_ROOT, "URPattern-Dataset/Annotated"))
 
 sys.path.insert(0, M2BERT_DIR)
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import torch
 from urpattern_eval import (
     load_piece, _note_lookup, true_patterns_for_mir_eval,
-    auto_threshold, cluster_windows, load_annotations,
+    auto_threshold, cluster_windows, pick_threshold, load_annotations,
 )
-from urpattern_eval_concatenated import score as retrieval_score, print_retrieval_metrics
+from urpattern_eval_concatenated import (
+    score as retrieval_score, print_retrieval_metrics, concatenate_parts, make_windows,
+)
 from qualifying_pieces import QUALIFYING_26
+from pattern_dump import PatternDump
 import mir_eval.pattern as mp
 
 MIN_FRACTION = float(os.environ.get("M2B_MIN_FRACTION", "0.3"))  # matches run_window_level's default
@@ -70,15 +79,52 @@ def true_labels_for_windows(wins, ids, note_to_motif, min_fraction=MIN_FRACTION)
     return labels
 
 LAYER    = int(os.environ.get("M2B_LAYER", "-1"))     # -1 = last hidden layer
-N_NOTES  = int(os.environ.get("M2B_NOTES", "5"))      # window size, matching our best
+N_NOTES  = int(os.environ.get("M2B_NOTES", "5"))      # 2026-12-08: back to 5, matching discover_ours.py (1-note default since 08-31 made M2BERT Occ-F 0 by construction)
 MAX_LEN  = 1024
+WINDOW_UNIT = os.environ.get("M2B_WINDOW_UNIT", "notes")  # "notes" or "bar"
+BAR_LEN  = int(os.environ.get("M2B_BAR_LEN", "1"))
 MIN_AGREE = float(os.environ.get("M2B_MIN_AGREE", "0.0"))
+
+
+def bar_windows_for_ids(piece_dict, ids):
+    """Group ids (midi_idx values, in the SAME time order as H's rows) into
+    BAR_LEN-measure windows, using the same make_windows(bar_len=...) our own
+    pipeline uses everywhere else -- so M2BERT's 1-bar comparison is measured
+    against the identical bar boundaries, not just an equal-note-count proxy.
+    Returns (start_idx, end_idx) index ranges into `ids`, in order. Notes
+    whose midi_idx isn't found in any bar window (shouldn't normally happen)
+    are dropped, same convention as everywhere else -- a partial match is
+    better than crashing on an edge case."""
+    concat_dict, *_ = concatenate_parts(piece_dict)
+    windows = make_windows(concat_dict, bar_len=BAR_LEN)
+    midi_to_window = {}
+    for w, (tag, snippet) in enumerate(windows):
+        for m in snippet["measures"]:
+            for n in m["notes"]:
+                midi_to_window[n["midi_idx"]] = w
+
+    id_to_idx = {mid: t for t, mid in enumerate(ids)}
+    by_window = {}
+    for mid, w in midi_to_window.items():
+        if mid in id_to_idx:
+            by_window.setdefault(w, []).append(id_to_idx[mid])
+
+    wins = []
+    for w in sorted(by_window):
+        idxs = sorted(by_window[w])
+        # contiguous in `ids`'s time order by construction (bar windows don't
+        # interleave), so (min, max+1) is a safe, simple span
+        wins.append((idxs[0], idxs[-1] + 1))
+    return wins
 
 
 def build_model(cp):
     from M2BERT.model import MidiModernBERT
     from transformers import AutoConfig
-    c = AutoConfig.from_pretrained("answerdotai/ModernBERT-base")
+    # local config path avoids the HF hub-cache symlink/offline issues hit in
+    # train_contrastive_m2bert.py (2026-08-31) -- falls back to the hub name
+    # when no local path is given, unchanged cluster behavior.
+    c = AutoConfig.from_pretrained(os.environ.get("M2B_MODERNBERT_CONFIG") or "answerdotai/ModernBERT-base")
     c.vocab_size = 10
     c.max_position_embeddings = MAX_LEN
     c.num_hidden_layers = 12
@@ -133,9 +179,13 @@ def embed_piece(model, cp, midi_path):
 def score(ref, est):
     if not ref or not est:
         return None
-    return (mp.establishment_FPR(ref, est)[0],
-            mp.occurrence_FPR(ref, est)[0],
-            mp.three_layer_FPR(ref, est)[0])
+    est_f, est_p, est_r = mp.establishment_FPR(ref, est)
+    occ_f, occ_p, occ_r = mp.occurrence_FPR(ref, est)
+    tl_f, tl_p, tl_r = mp.three_layer_FPR(ref, est)
+    # F1s first (unchanged positions, matches every existing a[0]/a[1]/a[2]
+    # reader below), P/R appended -- 2026-11-03, for the results-summary P/R
+    # backfill.
+    return (est_f, occ_f, tl_f, est_p, est_r, occ_p, occ_r, tl_p, tl_r)
 
 
 def main():
@@ -146,6 +196,7 @@ def main():
     print("model loaded", flush=True)
 
     acc, agrees, npat = [], [], []
+    dump = PatternDump(os.environ.get('M2B_OUT_DIR'), os.environ.get('M2B_LABEL', 'm2bert'))
     retr_acc = []   # (ari, pwF1, mAP, MRR) per piece, labeled-window subset only
     for p in pieces:
         t0 = time.time()
@@ -175,7 +226,10 @@ def main():
             H, ids = H[:n], ids[:n]
 
             # SAME downstream pipeline as ours: n-note windows, mean pool, cluster
-            wins = [(s, min(s + N_NOTES, n)) for s in range(0, n - N_NOTES + 1, N_NOTES)]
+            if WINDOW_UNIT == "bar":
+                wins = bar_windows_for_ids(piece_dict, ids)
+            else:
+                wins = [(s, min(s + N_NOTES, n)) for s in range(0, n - N_NOTES + 1, N_NOTES)]
             if len(wins) < 3:
                 continue
             emb = np.stack([H[a:b].mean(axis=0) for a, b in wins])
@@ -183,7 +237,7 @@ def main():
             nr = np.linalg.norm(emb, axis=1, keepdims=True); nr[nr == 0] = 1.0
             emb = emb / nr
             sim = emb @ emb.T
-            labels = cluster_windows(sim, auto_threshold(sim))
+            labels = cluster_windows(sim, pick_threshold(sim))
 
             # retrieval metrics: same true-label convention and same score()/
             # print_retrieval_metrics() functions the PatternGraph pipeline uses,
@@ -207,6 +261,7 @@ def main():
                     by.setdefault(int(c), []).append(occ)
             est = [v for v in by.values() if len(v) >= 2]
             npat.append(len(est))
+            dump.add(p, est)
             s = score(true_patterns_for_mir_eval(piece_dict, p), est)
             if s:
                 acc.append(s)
@@ -216,6 +271,7 @@ def main():
         except Exception as e:
             print("  !!! %s: %s: %s" % (p, type(e).__name__, e), flush=True)
 
+    dump.save()
     print("\n" + "=" * 84)
     print("M2BERT BASELINE  (ours 0.344 | SIATEC-BB 0.296 | VMO 0.136)")
     print("=" * 84)
@@ -225,8 +281,14 @@ def main():
         nz = sum(1 for x in acc if x[1] > 0)
         print("  Est=%.3f  Occ=%.3f  3L=%.3f   Occ>0 %d/%d   pats/piece=%.0f"
               % (a[0], a[1], a[2], nz, len(acc), np.mean(npat)))
+        print("    Est P=%.3f R=%.3f  Occ P=%.3f R=%.3f  3L P=%.3f R=%.3f"
+              % (a[3], a[4], a[5], a[6], a[7], a[8]))
         print("  mean note-alignment with our pipeline: %.1f%%" % (100 * np.mean(agrees)))
-        result.update(est=a[0], occ=a[1], tl=a[2], nonzero=nz, n=len(acc),
+        result.update(est=a[0], occ=a[1], tl=a[2],
+                      est_p=float(a[3]), est_r=float(a[4]),
+                      occ_p=float(a[5]), occ_r=float(a[6]),
+                      tl_p=float(a[7]), tl_r=float(a[8]),
+                      nonzero=nz, n=len(acc),
                       mean_patterns=float(np.mean(npat)),
                       mean_alignment=float(np.mean(agrees)))
     if retr_acc:
@@ -236,6 +298,7 @@ def main():
         result.update(ari=float(r[0]), pw_f1=float(r[1]), map_=float(r[2]), mrr=float(r[3]),
                       n_retrieval=len(retr_acc))
     if result:
+        os.makedirs(os.environ.get("M2B_OUT_DIR", os.getcwd()), exist_ok=True)
         out = os.path.join(os.environ.get("M2B_OUT_DIR", os.getcwd()), "baseline_m2bert.json")
         json.dump(result, open(out, "w"), indent=2)
         print("\nwrote " + out)

@@ -10,6 +10,10 @@ Usage:
                        ~/transformations/results/4bar_slide \
                        ~/transformations/results/8bar_slide
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import os
 import sys
@@ -20,7 +24,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from pathlib import Path
 
-sys.path.insert(0, os.path.expanduser("~/transformations"))
+sys.path.insert(0, _P.LEGACY_TRANSFORMATIONS)
 from cosine_eval import load, compute_metrics
 
 BAR_COLORS = ["#4C72B0", "#DD8452", "#55A868"]
@@ -149,7 +153,7 @@ def main():
 
     dirs = [os.path.expanduser(d) for d in args.results_dirs]
     labels = [Path(d).name for d in dirs]
-    out_dir = os.path.expanduser("~/transformations/results")
+    out_dir = _os.path.join(_P.LEGACY_TRANSFORMATIONS, "results")
 
     all_results = []
     for d in dirs:

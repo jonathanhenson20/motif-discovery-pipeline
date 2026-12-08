@@ -37,12 +37,16 @@ This module only builds piece_dicts + note_to_motif for pattern-recognition
 evaluation. It does not touch, read, or affect the training data pipeline
 (build_memmap.py / dataset.py / pop909cl_processed.jsonl).
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import json
 import os
 import re
 from collections import defaultdict
 
-POP909_DATA_PATH = "/scratch/jhenson3/datasets/pop909_data.json"
+POP909_DATA_PATH = _os.path.join(_P.DATA_ROOT, "pop909_data.json")
 BEATS_PER_BAR = 4.0
 TICKS_PER_BAR = 16.0
 BEATS_PER_TICK = BEATS_PER_BAR / TICKS_PER_BAR  # 0.25

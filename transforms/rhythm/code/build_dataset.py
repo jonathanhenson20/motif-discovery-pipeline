@@ -22,6 +22,10 @@ Usage:
 """
 
 from __future__ import annotations
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import argparse
 import json
@@ -42,7 +46,7 @@ from source_key import humdrum_key_string, build_nottingham_map
 warnings.filterwarnings("ignore")
 
 BASE = Path(__file__).resolve().parent.parent
-DATASET_ROOT = Path("/scratch/clabian2/Dataset")
+DATASET_ROOT = Path(_os.path.join(_P.CONNOR_SCRATCH, "Dataset"))
 
 ESSEN_DIR = DATASET_ROOT / "essen"
 BARLOW_DIR = DATASET_ROOT / "barlow"

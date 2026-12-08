@@ -29,6 +29,12 @@ Usage:
         --labels pretrain contrastive \\
         --output_dir ~/transformations/results/urpattern_eval
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
+import os
+EVAL_ROOT = _P.EVAL_ROOT  # dataset/, checkpoints/, moemb/ -- see paths.py
 
 import os
 import sys
@@ -46,7 +52,7 @@ from sklearn.metrics import adjusted_rand_score, silhouette_score
 
 import torch
 
-sys.path.insert(0, os.path.expanduser("~/RAModel"))
+sys.path.insert(0, _P.RAMODEL_DIR)
 from ramodel.datasets.midi import MidiDataset, Piece
 from ramodel.datasets.midi_graph import MidiGraphDataset
 from hydra.utils import instantiate
@@ -54,7 +60,7 @@ from omegaconf import OmegaConf
 from torch_geometric.data import Batch
 
 
-URPATTERN_BASE = "/scratch/jhenson3/datasets/URPattern-Dataset/Annotated"
+URPATTERN_BASE = os.path.join(EVAL_ROOT, "dataset/URPattern-Dataset/Annotated")
 
 
 # ---------------------------------------------------------------------------
@@ -76,8 +82,19 @@ def load_model(checkpoint_path, cfg_path=None):
     print(f"Loading {checkpoint_path} (device={DEVICE})")
     ckpt = torch.load(os.path.expanduser(checkpoint_path),
                       map_location="cpu", weights_only=False)
-    cfg_path = os.path.expanduser(cfg_path) if cfg_path else os.path.expanduser("~/runs/graph_edge_pretrain/config.yaml")
+    cfg_path = os.path.expanduser(cfg_path) if cfg_path else _os.path.join(_P.PRETRAIN_HOME, "graph_edge_pretrain/config.yaml")
     cfg = OmegaConf.load(cfg_path)
+    # RAModel 57d0f6e ("REINFORCEMENT training", pulled 2026-11-12) made
+    # EdgePredictor default to scorer_arch=role_pair (source/destination
+    # projections, 3D+F scorer input). A config that never mentions
+    # scorer_arch was saved before the option existed and trained with the old
+    # [zi,zj,zi*zj,zi-zj] pair layout (4D+F), so it must load as legacy_pair --
+    # otherwise edge_pred.mlp.0 is the wrong width and load_state_dict fails.
+    # Configs that set it explicitly (e.g. RL_h10v10: role_pair) are untouched.
+    ep = cfg.model.get("edge_pred")
+    if ep is not None and str(ep.get("_target_", "")).endswith("EdgePredictor") \
+            and "scorer_arch" not in ep:
+        ep.scorer_arch = "legacy_pair"
     model = instantiate(cfg.model)
     missing, unexpected = model.load_state_dict(ckpt["state_dict"], strict=False)
     print(f"  arch: {cfg_path} -- missing={len(missing)} unexpected={len(unexpected)}")
@@ -585,13 +602,19 @@ def load_piece(piece_name):
     if grace_indices:
         for m in d["measures"]:
             m["notes"] = [n for n in m["notes"] if n["midi_idx"] not in grace_indices]
+    elif d.get("keep_short_notes"):
+        # 2026-11-17: BPS durations come straight from the score, so the 0.1-beat
+        # fallback below would drop real 64th / 32nd-triplet notes (75 of them
+        # annotated motif notes). Only true zero-duration grace notes are dropped.
+        for m in d["measures"]:
+            m["notes"] = [n for n in m["notes"] if n.get("dur", 1) > 0]
     else:
         for m in d["measures"]:
             m["notes"] = [n for n in m["notes"] if n.get("dur", 1) >= GRACE_NOTE_DUR_THRESHOLD]
     return d
 
 
-UNANNOTATED_JSONL_DIR = "/scratch/jhenson3/datasets/processed_jsonl_files"
+UNANNOTATED_JSONL_DIR = os.path.join(EVAL_ROOT, "dataset/processed_jsonl_files")  # NOTE: not included in the bundle -- only used by load_unannotated_song, which the two blocked eval jobs never call
 UNANNOTATED_DATASETS = {
     "bimmuda": "bimmuda_processed.jsonl",
     "pop909cl": "pop909cl_processed.jsonl",
@@ -1393,6 +1416,24 @@ def silhouette_threshold(sim_matrix, n_candidates=40, linkage_method="average"):
     if best_threshold is None:
         return auto_threshold(sim_matrix)
     return best_threshold
+
+
+def pick_threshold(sim_matrix):
+    """2026-10-27: every discovery script (encoding_context_compare.py,
+    baseline_m2bert.py, baseline_moemb.py) called auto_threshold (Otsu)
+    directly and unconditionally -- silhouette_threshold existed but was
+    never wired into any of them, despite its own docstring describing
+    exactly the failure mode suspected on BPS (many genuinely distinct
+    motifs per piece collapsed into too few clusters by Otsu's 1D-histogram
+    cutoff, which is blind to how many clusters a given cutoff produces).
+    DISCOVERY_THRESHOLD_FN=silhouette switches every one of those three call
+    sites at once; unset (default "auto") reproduces every prior run exactly."""
+    fn = os.environ.get("DISCOVERY_THRESHOLD_FN", "auto")
+    if fn == "silhouette":
+        return silhouette_threshold(sim_matrix)
+    if fn != "auto":
+        raise ValueError(f"DISCOVERY_THRESHOLD_FN must be 'auto' or 'silhouette', got {fn!r}")
+    return auto_threshold(sim_matrix)
 
 
 def cluster_windows(sim_matrix, threshold, linkage_method="average"):
@@ -2724,7 +2765,7 @@ def main():
                         help="reuse a previously-saved {piece}_{window_tag}_{label}_embeddings.npy "
                              "instead of re-running the model -- for cheaply testing a different "
                              "--threshold or --no_center on the same piece/bar_len/checkpoint")
-    parser.add_argument("--output_dir", default="~/transformations/results/urpattern_eval")
+    parser.add_argument("--output_dir", default=_os.path.join(_P.LEGACY_TRANSFORMATIONS, "results/urpattern_eval"))
     parser.add_argument("--whole_piece", action="store_true",
                         help="Encode the whole piece once, then pool each window's embedding "
                              "from that single pass (see get_embeddings_whole_piece) instead of "

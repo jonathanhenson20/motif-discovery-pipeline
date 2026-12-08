@@ -22,11 +22,14 @@ see extent, which is the thing it exists to fix.
 
 Baselines: ours 5-note windows Occ 0.344 (24/26) | SIATEC-BB 0.296 | VMO 0.136.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, json, time
 import numpy as np
 
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
-
+# (repo code folders are on sys.path via paths.add_code_paths())
 import torch
 from torch_geometric.data import Batch
 
@@ -39,10 +42,10 @@ from local_alignment import smith_waterman
 from qualifying_pieces import QUALIFYING_26
 import mir_eval.pattern as mp
 
-TISMIR     = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt"
-TISMIR_CFG = "/scratch/jhenson3/runs/4bar-2beat-rhythm-pitch-top20/config.yaml"
+TISMIR     = _os.path.join(_P.PRETRAIN_SCRATCH, "4bar-2beat-rhythm-pitch-top20/epoch37-step357826-val_loss3.4517.ckpt")
+TISMIR_CFG = _os.path.join(_P.PRETRAIN_SCRATCH, "4bar-2beat-rhythm-pitch-top20/config.yaml")
 
-N_NOTES = int(os.environ.get("AR_NOTES", "5"))
+N_NOTES = int(os.environ.get("AR_NOTES", "5"))   # 2026-12-08: back to 5 (08-31 1-note default reverted project-wide)
 PADS    = [int(x) for x in os.environ.get("AR_PADS", "3,6,10").split(",")]
 GAPS    = [float(x) for x in os.environ.get("AR_GAPS", "0.1,0.3,0.6").split(",")]
 PCTL    = float(os.environ.get("AR_PCTL", "90"))

@@ -12,14 +12,18 @@ touched by this module.
 """
 
 from __future__ import annotations
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import random
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-_RHYTHM_CODE_DIR = Path("/home/jhenson3/transformations/rhythm_transformations/connor_contribution/code")
-_PITCH_CODE_DIR = Path("/home/jhenson3/transformations/pitch_transformations/pitch_transformations")
+_RHYTHM_CODE_DIR = Path(_P.RHYTHM_CODE)
+_PITCH_CODE_DIR = Path(_P.PITCH_CODE)
 for _p in (_RHYTHM_CODE_DIR, _PITCH_CODE_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
@@ -354,7 +358,7 @@ FR_GRID = R.GRID          # snap fragment boundaries to the same 12-division
                           # grid ra/ra_off/ra_an use -- divides evenly by 4
                           # (16ths) and 3 (triplets/compound meter), unlike a
                           # plain 0.25 (16th-note-only) grid
-FR_MIN_NOTES_ABS = 3      # below this a fragment is graph-degenerate + generic
+FR_MIN_NOTES_ABS = 2      # below this a fragment is graph-degenerate + generic
 FR_MIN_NOTES_FRAC = 0.20  # fragment must keep >= this fraction of parent notes
 FR_SHORT_SPAN_BEATS = 4.0 # parents up to this span fragment at 50%, else 25%
 
@@ -492,7 +496,13 @@ def fr_single(pattern: Pattern, *, seed: Optional[int] = None,
         frag = sorted_pat[:frag_size] if from_head else sorted_pat[-frag_size:]
         frag_start = frag[0][1]
         return [(p, start + (r - frag_start), d) for p, r, d in frag]
-    return None
+    # every fraction-based size undershot the floor (typical for short-span,
+    # low-n windows -- see docstring/2026-07-18 fix) -- take exactly `floor`
+    # notes instead of failing outright. n >= floor is already guaranteed by
+    # the check above, so this always succeeds when the earlier sizes don't.
+    frag = sorted_pat[:floor] if from_head else sorted_pat[-floor:]
+    frag_start = frag[0][1]
+    return [(p, start + (r - frag_start), d) for p, r, d in frag]
 
 
 def fr_trunc_tail(pattern: Pattern, *, seed: Optional[int] = None,

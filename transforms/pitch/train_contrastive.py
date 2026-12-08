@@ -16,6 +16,10 @@ Usage:
         --lr           1e-4 \
         --temperature  0.07
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 
 import argparse
 import os
@@ -28,7 +32,7 @@ from torch.utils.data import DataLoader
 from omegaconf import OmegaConf
 from hydra.utils import instantiate
 
-sys.path.insert(0, os.path.expanduser("~/RAModel"))
+sys.path.insert(0, _P.RAMODEL_DIR)
 sys.path.insert(0, os.path.dirname(__file__))
 
 from ramodel.datasets.midi_mem import MidiMemmapDataset
@@ -69,11 +73,11 @@ def main():
     parser.add_argument("--checkpoint", required=True,
                         help="Path to pretrained GraphEdgePretrain checkpoint")
     parser.add_argument("--train_memmap",
-                        default="/scratch/jhenson3/datasets/URPattern-Dataset/memmap/train")
+                        default=_os.path.join(_P.DATA_ROOT, "URPattern-Dataset/memmap/train"))
     parser.add_argument("--val_memmap",
-                        default="/scratch/jhenson3/datasets/URPattern-Dataset/memmap/test")
+                        default=_os.path.join(_P.DATA_ROOT, "URPattern-Dataset/memmap/test"))
     parser.add_argument("--output_dir",
-                        default="/home/jhenson3/runs/contrastive_finetune")
+                        default=_os.path.join(_P.PRETRAIN_HOME, "contrastive_finetune"))
     parser.add_argument("--max_epochs", type=int, default=50)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--num_workers", type=int, default=8)

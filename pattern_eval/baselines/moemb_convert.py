@@ -13,8 +13,12 @@ Downbeat file: model.py:245 supports a plain CSV fallback when the path
 doesn't end in .xlsx (one bar-onset time per row, first column) -- confirmed
 by reading the source, so no real Excel file is needed.
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import sys, os, csv
-sys.path.insert(0, "/home/jhenson3/transformations/pitch_transformations")
+# (repo code folders are on sys.path via paths.add_code_paths())
 from urpattern_eval import load_piece, _note_lookup
 from urpattern_eval_concatenated import concatenate_parts
 
@@ -30,7 +34,7 @@ def piece_to_moemb_csv(piece_name, note_csv_path, downbeat_csv_path):
             idx = n.get("midi_idx")
             if idx not in lookup:
                 continue
-            onset, pitch = lookup[idx]
+            onset, pitch = lookup[idx][:2]  # lookup values are now (onset, pitch, end)
             dur = n.get("dur", 1.0)
             rows.append((onset, int(pitch), dur, m.get("num", 0)))
     rows.sort()

@@ -61,6 +61,10 @@ Usage:
         --ckpt ~/contrastive/runs/40songs_1bar_v12/backbone_finetuned.ckpt \
         --pad-beats 4.0 --out-dir ~/analysis_out/pattern_recognition/multiscale
 """
+import os as _os, sys as _sys  # repo bootstrap -- see paths.py
+_sys.path.insert(1, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../..")))
+import paths as _P  # noqa: E402
+_P.add_code_paths()
 import os
 import sys
 import json
@@ -960,7 +964,7 @@ def main():
                           "of the relevant pairs' similarity")
     ap.add_argument("--fixed-threshold", type=float, default=0.1,
                      help="for the 'fixed' method: constant threshold value")
-    ap.add_argument("--out-dir", default=os.path.expanduser("~/analysis_out/pattern_recognition/multiscale"))
+    ap.add_argument("--out-dir", default=_os.path.join(_P.HOME_ANALYSIS_OUT, "pattern_recognition/multiscale"))
     ap.add_argument("--ckpt-label", default=None,
                      help="included in output filenames so different checkpoints on the same "
                           "piece don't collide (e.g. two runs both writing "

@@ -71,13 +71,13 @@ def piece_to_data(measures) -> tuple[Data, np.ndarray]:
     pos = _quantize(within_t, Q_POS, POS_MAX)
     dur_q = _quantize(dur_t, Q_DUR, DUR_MAX)
 
-    edge_index, dbar, dpos, same_part, is_vertical, drum_pair = build_candidates(
-        bar_local=bar_t, pos=pos, part=part_t, drum=drum_t, **EDGE_KWARGS,
+    edge_index, dbar, dpos, dpitch, same_part, is_vertical, drum_pair = build_candidates(
+        bar_local=bar_t, pitch=pitch_t, pos=pos, part=part_t, drum=drum_t, **EDGE_KWARGS,
     )
 
     data = Data(
         pitch=pitch_t, dur=dur_q, pos=pos, part=part_t, drum=drum_t,
-        bar_local=bar_t, edge_index=edge_index, dbar=dbar, dpos=dpos,
+        bar_local=bar_t, edge_index=edge_index, dbar=dbar, dpos=dpos, dpitch=dpitch,
         same_part=same_part, is_vertical=is_vertical, drum_pair=drum_pair,
     )
     data.num_nodes = pitch_t.numel()
